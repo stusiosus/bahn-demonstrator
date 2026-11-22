@@ -1,0 +1,7 @@
+.venv/
+.git/
+.claude/
+data/
+output/
+**/__pycache__/
+*.pyc
