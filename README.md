@@ -1,52 +1,39 @@
-# Wann komme ich wirklich an? (Prototyp)
+# Wann komme ich an?
 
 Demonstrator für das Praktikum FMI-26W08 „Verarbeitung und Visualisierung von
-Daten" (ScaDS.AI, Universität Leipzig). Er sagt für Fernverkehrsfahrten der
-Deutschen Bahn nicht nur eine Ankunftszeit voraus, sondern eine **Spanne** und
-die Wahrscheinlichkeit, einen Umstieg zu schaffen, und zeigt, **wo im Netz
-Verspätung entsteht**.
+Daten" (ScaDS.AI, Universität Leipzig).
 
-> Stand: erster Prototyp zum Ausprobieren von Visualisierung und Performance.
+**Eine Funktion:** Sie sitzen in einem verspäteten Fernzug. Sie wählen Zug,
+aktuellen Halt, Ziel und die aktuelle Verspätung. Die App zeigt
+
+- **A** wann Sie wahrscheinlich ankommen, mit einer Spanne für vier von fünf
+  Fällen,
+- **B** wie wahrscheinlich höchstens 5, 10, 15 oder 30 Minuten Verspätung sind
+  (und ob Ihr Umstieg klappt),
+- **C** wie sich die Verspätung dieses Zuges früher von Halt zu Halt
+  entwickelt hat und wo sie typischerweise dazukommt.
+
+Die zweite Seite **„So rechnen wir"** erklärt jede Zahl: Daten, Aufbereitung,
+Verlaufsbild, Modelle, Nachjustieren und Test, mit den echten Werten und Ihrer
+aktuellen Auswahl als Beispiel.
 
 ## Schnellstart mit Docker
-
-Voraussetzung: [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-oder Docker mit Compose-Plugin.
 
 ```bash
 docker compose up --build
 ```
 
-Dann im Browser <http://localhost:8501> öffnen.
+Dann <http://localhost:8501> öffnen. Beim ersten Start lädt der Dienst
+`prepare` drei Monate Bahn-Daten (rund 1,1 GB) nach `data/raw/`, berechnet die
+Tabellen und trainiert die Modelle (einige Minuten). Weitere Starts
+überspringen das, solange `./data` erhalten bleibt.
 
-Beim **ersten Start** lädt der Dienst `prepare` rund 730 MB Bahn-Daten
-(September und Oktober 2026) nach `data/raw/`, rechnet Kennzahlen aus und
-trainiert die Modelle. Das dauert je nach Rechner und Internet etwa 5 bis 10
-Minuten. Erst danach startet die App. Bei weiteren Starts ist alles schon da
-und die App ist nach wenigen Sekunden erreichbar.
-
-Beenden mit `Strg+C` oder `docker compose down`.
-
-## Was die App zeigt
-
-1. **Meine Fahrt**: Von, Nach, optional ein Umstiegsbahnhof, Datum und Uhrzeit.
-   Die App sucht passende ICE/IC-Verbindungen (direkt oder mit einem
-   Umstieg) und zeigt die wahrscheinliche Ankunft, eine 80-%-Spanne, die
-   Wahrscheinlichkeit für einen klappenden Umstieg und die Verteilung der
-   Verspätung, fein aufgeschlüsselt. Die Fahrt läuft animiert über die
-   Karte. Optional kann man die aktuelle Verspätung angeben.
-2. **Wo entsteht Verspätung?**: Netzkarte aller Abschnitte. Farbe und Dicke
-   zeigen, wie viele Minuten Züge dort im Schnitt dazubekommen, Punkte den
-   Verlust beim Halten. Filterbar nach Tageszeit.
-3. **Wie gut ist das Modell?**: Fehler auf einem Testmonat, den das Modell nie
-   gesehen hat, im Vergleich mit zwei einfachen Faustregeln.
-
-## Ohne Docker (Entwicklung)
+## Ohne Docker
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python src/build_prototype.py          # lädt Daten, trainiert Modelle
+python src/build_data.py
 streamlit run app/streamlit_app.py
 ```
 
@@ -54,44 +41,44 @@ streamlit run app/streamlit_app.py
 
 | Pfad | Inhalt |
 |---|---|
-| `src/prepare_data.py` | Download, Bahnhofskoordinaten, Tageskarte (erster Kartenentwurf) |
-| `src/build_map.py` | statische, animierte HTML-Karte eines Tages |
-| `src/build_prototype.py` | Vorberechnung für die App: Kennzahlen, Zugkatalog, Modelle, Testergebnisse |
-| `app/streamlit_app.py` | Oberfläche (nur Streamlit-Code) |
-| `app/connections.py` | Verbindungssuche: direkt oder mit einem Umstieg |
-| `app/forecast.py` | Prognose und Monte-Carlo-Simulation für Umstiege |
-| `app/charts.py` | Plotly-Diagramme und Karten |
+| `src/build_data.py` | Download, Aufbereitung, Verlaufsbild, Modelle, Nachjustieren, Test |
+| `app/streamlit_app.py` | Einstieg, zwei Seiten |
+| `app/page_trip.py` | Seite „Meine Fahrt" (Eingabe, A, B, C) |
+| `app/page_method.py` | Seite „So rechnen wir" |
+| `app/core.py` | Laden der Daten und die Schätzung selbst |
+| `app/charts.py` | Plotly-Diagramme |
 | `data/` | wird erzeugt, nicht im Repository |
 
 ## Methode in Kürze
 
-- **Modell:** Gradient Boosting (scikit-learn `HistGradientBoostingRegressor`)
-  mit Quantilverlust für die 10/25/50/75/90-%-Quantile der Ankunftsverspätung.
-  Merkmale: Zugart, Start- und Zielhalt, Zahl der Halte, geplante Fahrzeit,
-  Stunde, Wochentag und optional die aktuelle Verspätung. Gelernt auf
-  September 2026, getestet auf Oktober 2026.
-- **Umstiege:** 2.000 simulierte Fahrten. Ankunft des ersten Zuges und Abfahrt
-  des zweiten werden aus den vorhergesagten Verteilungen gezogen. Klappt der
-  Umstieg nicht (mindestens 6 Minuten), geht es mit dem nächsten Zug weiter.
-- **Engpässe:** Verspätungszuwachs je Abschnitt (Strecke) und je Halt
-  (Bahnhof), gemittelt über alle Fahrten des Testmonats.
+- **Daten:** Fernzüge (ICE, IC, EC, ECE), jede Fahrt Halt für Halt
+  zusammengesetzt, Werte über 300 Minuten als Datenfehler entfernt.
+- **Monate:** August 2026 zum Lernen, September zum Nachjustieren, Oktober
+  zum Testen. Alle drei sind die „früheren Fahrten" im Verlaufsbild.
+- **Verlaufsbild:** je Zug und Halt Median sowie 10-%- und 90-%-Wert der
+  Verspätung, je Abschnitt der mittlere Zuwachs (Ankunftsverspätung minus
+  Abfahrtsverspätung am vorherigen Halt). Unter 30 Fahrten grau, keine
+  Schätzung.
+- **Schätzung:** fünf Gradient-Boosting-Modelle (scikit-learn
+  `HistGradientBoostingRegressor`) mit Quantilverlust für 10/25/50/75/90 %.
+  Merkmale: Zugart, Zugnummer (als typische Minuten Verspätung pro Stunde
+  Fahrt), aktueller Halt, Zielhalt, Zahl der Halte, planmäßige Fahrzeit,
+  aktuelle Verspätung, Stunde, Wochentag.
+- **Nachjustieren:** jede der fünf Grenzen wird im September so verschoben,
+  dass sie dort genau stimmt.
+- **Test:** mittlerer Fehler gegenüber den Regeln „Verspätung bleibt gleich"
+  und „plus üblicher Zuwachs", Anteil der echten Werte in der Spanne,
+  Verlässlichkeit der Wahrscheinlichkeiten.
 
-## Daten und Lizenzen
+## Daten und Lizenz
 
-- Halte, Verspätungen, Ausfälle: Deutsche Bahn über
-  [piebro/deutsche-bahn-data](https://huggingface.co/datasets/piebro/deutsche-bahn-data),
-  CC BY 4.0. Vollständiges Netz erst ab November 2025, davor nur 131 große Bahnhöfe.
-- Bahnhofskoordinaten: [db-stations](https://github.com/derhuerst/db-stations) 5.0.2
-  (Stand Dezember 2022), berechnet aus DB Open Data (StaDa).
-- Kartenhintergrund: © OpenStreetMap-Mitwirkende, © CARTO.
+Halte, Verspätungen, Ausfälle: Deutsche Bahn über
+[piebro/deutsche-bahn-data](https://huggingface.co/datasets/piebro/deutsche-bahn-data),
+CC BY 4.0. Das vollständige Netz ist erst ab November 2025 erfasst.
 
-## Bekannte Grenzen
+## Grenzen
 
-- Nur ICE und IC, höchstens ein Umstieg, keine Nahverkehrszüge.
-- Der Fahrplan stammt aus dem Oktober 2026; jeder Zug gilt als täglich
-  verkehrend. Für einen echten Tagesfahrplan fehlt noch die Anbindung.
-- Gelernt wird bisher nur auf einem Monat, ohne Wetter und ohne aktuelle Lage
-  im Netz. Die 80-%-Spanne trifft im Test nur rund 76 % der Fälle und muss
-  noch kalibriert werden.
-- Verspätungen über 300 Minuten gelten als Datenfehler; ausgefallene Halte
-  sind nicht enthalten.
+Keine Baustellen, Sonderfahrpläne oder aktuellen Störungen; keine
+Verbindungssuche; ein Umstieg wird nur als „Verspätung höchstens so groß wie
+die Umstiegszeit" geprüft, bei pünktlichem Anschlusszug. Der Demonstrator
+zeigt, wo Verspätung entsteht, nicht warum.
