@@ -1,6 +1,6 @@
 # Startet alles mit:  docker compose up --build
-# Beim ersten Start lädt "prepare" ca. 1,1 GB Bahn-Daten und trainiert die
-# Modelle (einige Minuten). Danach startet die App auf http://localhost:8501.
+# Beim ersten Start lädt "prepare" ca. 1,4 GB Bahn-Daten und berechnet die
+# Abschnitte (wenige Minuten). Danach startet die App auf http://localhost:8501.
 # Weitere Starts überspringen beides, solange ./data erhalten bleibt.
 
 x-image: &image
@@ -10,9 +10,8 @@ x-image: &image
 services:
   prepare:
     <<: *image
-    command: ["python", "src/build_data.py",
-              "--learn-month", "2026-08", "--calibration-month", "2026-09",
-              "--test-month", "2026-10"]
+    # Without --months: one full year, December 2025 to November 2026.
+    command: ["python", "src/build_data.py"]
     volumes:
       - ./data:/app/data
 

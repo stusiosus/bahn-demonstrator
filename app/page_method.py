@@ -1,437 +1,342 @@
-"""Method page: how every number on the main page is computed.
+"""Method page: every number on the map, explained in plain words."""
 
-All numbers on this page are read from ``report.json`` and from the
-current selection on the main page, so the text always matches the data.
-"""
-
-import numpy as np
 import pandas as pd
 import streamlit as st
 
 import charts
-from core import (MIN_TRIPS, QUANTILE_NAMES, WEEKDAYS, clock, de,
-                  default_train, estimate, load_model, load_tables,
-                  month_name, percent, profile_of, prob_at_most, stops_of,
-                  trips_behind)
+from core import (BANDS, MIN_TRIPS, REGULAR_SHARE, de, load_tables,
+                  month_name, percent, period, ranking, sections_for, signed,
+                  undirected)
 
 
-def current_selection(tables):
-    """Selection from the main page, or the default example."""
-    sel = st.session_state.get("selection")
-    if sel and sel.get("estimate") is not None:
-        return sel
-    catalog = tables["catalog"]
-    train = default_train(catalog)
-    stops = stops_of(catalog, train)
-    names = list(stops["st"])
-    start = names.index("Erfurt Hbf") if "Erfurt Hbf" in names else 0
-    goal = names.index("München Hbf") if "München Hbf" in names \
-        else len(names) - 1
-    est = estimate(load_model(), stops, start, goal, 12, 1)
-    prof = profile_of(tables["profile"], train, "alle")
-    return {"train": train, "start": start, "goal": goal, "delay": 12,
-            "transfer": 15, "weekday": 1, "group": "alle",
-            "n_trips": trips_behind(prof, stops, start, goal),
-            "estimate": est}
+def section_row(whole, von, nach):
+    """One directed section (all days, whole day) or None."""
+    rows = whole[(whole["von"] == von) & (whole["nach"] == nach)]
+    return None if rows.empty else rows.iloc[0]
 
 
-def section_data(report, daily):
-    """1. Where the data comes from and how it is cleaned."""
-    data = pd.DataFrame(report["data"])
-    months = report["months"]
-    st.header("1. Daten: woher sie kommen und was wir damit machen")
+def data_part(report, daily):
+    """1. Where the data comes from."""
+    st.header("1. Woher die Daten kommen")
+    data = report["data"]
     st.markdown(f"""
-**Quelle** ist der öffentliche Datensatz *Deutsche Bahn Data* von piebro auf
-Hugging Face (Lizenz CC BY 4.0). Ein privates Projekt fragt dafür mehrmals am
-Tag die offizielle Fahrplan-Schnittstelle der Bahn ab und speichert, was sie
-meldet. **Eine Zeile ist ein Halt eines Zuges**: geplante und tatsächliche
-Ankunft und Abfahrt, ob der Halt ausfiel, Zugart und Zugnummer und die
-Position des Halts in der Fahrt.
+Die Daten stammen aus dem offenen Datensatz **deutsche-bahn-data** von
+piebro auf Hugging Face. Er sammelt laufend die Abfahrtstafeln der Deutschen
+Bahn: für jeden Halt eines Zuges die geplante und die tatsächliche Ankunft
+und Abfahrt. Eine Zeile ist ein Halt.
 
-**Welche Monate:** Im Demonstrator nutzen wir drei ganze Monate, jeden für
-genau eine Aufgabe (mehr dazu in Abschnitt 4):
-{month_name(months[0])} zum Lernen, {month_name(months[1])} zum Nachjustieren,
-{month_name(months[2])} zum Testen. Alle drei zusammen sind die „früheren
-Fahrten“ im Verlaufsbild. Das Exposé plant für die Endfassung mehr Monate
-(Lernen ab November 2025).
-
-**Was wir behalten:** nur Fernzüge der Arten {", ".join(report['train_types'])}.
-Aus den Halten setzen wir jede Fahrt Halt für Halt wieder zusammen. Eine Fahrt
-erkennen wir an ihrer Kennung im Datensatz plus dem Tag, an dem sie
-beginnt. Fährt ein Zug über Mitternacht in den nächsten Monat, steht er in
-zwei Monatsdateien; wir behalten jeden Halt einmal.
+Wir nehmen **{period(report)}** und davon nur den Fernverkehr:
+{", ".join(report["train_types"])}. Von rund
+{de(sum(m["rows_all"] for m in data) / 1e6)} Millionen Zeilen bleiben so
+{de(sum(m["stops"] for m in data), 0)} Halte in
+{de(sum(m["trips"] for m in data), 0)} Fahrten übrig.
 """)
     table = pd.DataFrame({
-        "Monat": [month_name(m) for m in data["month"]],
-        "Zeilen im Datensatz (alle Züge)": data["rows_all"].map(
-            lambda v: de(v, 0)),
-        "Fernverkehrs-Halte": data["stops"].map(lambda v: de(v, 0)),
-        "Fahrten": data["trips"].map(lambda v: de(v, 0)),
-        "Zugnummern": data["trains"].map(lambda v: de(v, 0)),
-        "Fahrten lückenlos": data["complete_share"].map(percent),
-        "Werte über 300 Min.": data["implausible"].map(lambda v: de(v, 0)),
-        "Ankunft fiel aus": data["cancel_share"].map(
-            lambda v: percent(v, 1)),
+        "Monat": [month_name(m["month"]) for m in data],
+        "Halte": [de(m["stops"], 0) for m in data],
+        "Fahrten": [de(m["trips"], 0) for m in data],
+        "davon lückenlos": [percent(m["complete_share"]) for m in data],
+        "Züge (Nummern)": [de(m["trains"], 0) for m in data],
+        "Halt fiel aus": [percent(m["cancel_share"], 1) for m in data],
+        "unplausibel": [m["implausible"] for m in data],
     })
     st.dataframe(table, hide_index=True, width="stretch")
-    st.markdown("""
-- **„Fahrten lückenlos“**: Bei so vielen Fahrten fehlt kein Halt zwischen dem
-  ersten und dem letzten erfassten. Wir zählen dazu je Fahrt die Halte und
-  vergleichen mit der Spanne der Haltnummern (Halt 3 bis 9 sollten 7 Halte
-  sein).
-- **Werte über 300 Minuten** behandeln wir als Datenfehler und lassen den
-  einzelnen Wert weg, nicht die ganze Fahrt. Fünf Stunden Verspätung kommen
-  vor, sind aber so selten, dass ein Tippfehler in der Quelle wahrscheinlicher
-  ist und den Durchschnitt eines ganzen Abschnitts verfälschen würde.
-- **Ausgefallene Halte** haben keine Verspätung. Wir lassen sie aus der
-  Rechnung heraus, zeigen aber im Verlaufsbild, wie oft ein Halt ausfiel.
-  Sonst sähe ein Zug, der oft vorzeitig endet, besser aus, als er ist.
+    lo, hi = report["plausible"]
+    st.markdown(f"""
+- **Lückenlos** heißt: Für die Fahrt fehlt kein Halt zwischen dem ersten und
+  dem letzten. Fehlt einer, rechnen wir trotzdem mit den übrigen Halten.
+- **Halt fiel aus**: Ein ausgefallener Halt hat keine echte Verspätung. Er
+  fließt in keinen Durchschnitt ein.
+- **Unplausibel**: Verspätungen unter {signed(lo, 0)} oder über {hi} Minuten halten
+  wir für Erfassungsfehler und lassen sie weg. Das betrifft nur eine
+  Handvoll Werte.
+
+Damit Lücken in der Erfassung nicht unbemerkt bleiben, zählen wir die Halte
+pro Tag. Ein Tag mit weniger als 70 % eines normalen Tages derselben
+Wochentage würde rot erscheinen. In diesem Zeitraum gibt es
+{"keinen solchen Tag" if not daily["gap"].any() else
+ "einen solchen Tag" if daily["gap"].sum() == 1 else
+ f"{int(daily['gap'].sum())} solcher Tage"}.
 """)
-    st.markdown("**Lücken durch fehlgeschlagene Abfragen**: erfasste "
-                "Fernverkehrs-Halte je Tag. Rot sind Tage mit weniger als "
-                "70 % eines üblichen Tages mit demselben Wochentag.")
     st.plotly_chart(charts.daily_chart(daily), width="stretch",
                     config={"displayModeBar": False})
-    gaps = daily[daily["gap"]]
-    if gaps.empty:
-        st.caption("In den drei Monaten gibt es keinen solchen Tag.")
-    else:
-        st.caption("Auffällige Tage: " + ", ".join(
-            pd.to_datetime(gaps["day"]).dt.strftime("%d.%m.%Y")))
 
 
-def section_profile(tables, sel):
-    """2. The profile: median, spread, gain per section."""
-    stops = stops_of(tables["catalog"], sel["train"])
-    prof = profile_of(tables["profile"], sel["train"], "alle")
-    start = sel["start"]
-    name = stops["st"].iloc[start]
-    nxt = stops["st"].iloc[start + 1]
-    row = prof.loc[name] if name in prof.index else None
-    row_next = prof.loc[nxt] if nxt in prof.index else None
-    st.header("2. Das Verlaufsbild eines Zuges")
+def section_part(report, whole):
+    """2. What a section is and how the gain is calculated."""
+    st.header("2. Abschnitt und Zuwachs")
+    counts = report["sections"]
+    lo, hi = report["run_range"]
     st.markdown(f"""
-Beispiel ist Ihre Auswahl auf der Hauptseite: **{sel['train']}**, Halt
-**{name}**.
+Ein **Abschnitt** ist die Strecke zwischen zwei Halten, die ein Zug direkt
+nacheinander anfährt, zum Beispiel Frankfurt Hbf → Mannheim Hbf. Fährt ein
+Zug ohne Halt von Berlin-Spandau nach Hannover, ist auch das ein Abschnitt.
+Insgesamt gibt es **{de(counts["directed"], 0)} Abschnitte** (jede
+Fahrtrichtung zählt einzeln).
 
-**Verspätung an einem Halt** ist die tatsächliche minus die planmäßige
-Ankunftszeit in Minuten. Am ersten Halt eines Zuges gibt es keine Ankunft,
-dort nehmen wir die Abfahrt. Kommt ein Zug zu früh, ist der Wert negativ.
+Aus den Fahrten entstehen {de(counts["pairs_all"], 0)} solcher Paare aus
+zwei aufeinanderfolgenden Halten. Davon nutzen wir
+**{de(counts["pairs_used"], 0)}**. Der Rest fällt weg, weil ein Halt
+ausfiel, eine Zeit fehlt, ein Wert unplausibel war oder die geplante
+Fahrzeit nicht zwischen {lo} und {hi} Minuten lag. {counts["same_name"]} Paare
+hatten zweimal denselben Bahnhofsnamen hintereinander – das ist kein
+Abschnitt, sondern ein Fehler im Datensatz.
 """)
-    if row is not None and row["n"] > 0:
-        st.markdown(f"""
-**Typischer Wert und Spanne.** In {name} haben wir {de(row['n'], 0)} frühere
-Fahrten dieses Zuges mit bekannter Verspätung. Wir sortieren sie der Größe
-nach:
-
-- Der **Median** ist der mittlere Wert: Die Hälfte der Fahrten war weniger
-  verspätet, die Hälfte mehr. Hier **{de(row['p50'], 1)} Minuten**. Wir
-  nehmen den Median statt des Durchschnitts, weil einzelne Fahrten mit einer
-  Stunde Verspätung den Durchschnitt stark nach oben ziehen würden, obwohl sie
-  selten sind.
-- Der **10-%-Wert** ({de(row['p10'], 1)} Min.) ist der Wert, unter dem die
-  pünktlichsten 10 % der Fahrten liegen, der **90-%-Wert**
-  ({de(row['p90'], 1)} Min.) der, über dem die verspätetsten 10 % liegen.
-  Dazwischen liegen 8 von 10 Fahrten. Das ist die graue Fläche im Bild.
-- **Pünktlich** im Sinne der Bahn (weniger als 6 Minuten) waren hier
-  {percent(row['punctual_share'])} der Fahrten.
-""")
-    if row is not None and row_next is not None and \
-            not np.isnan(row_next["run_gain"]):
-        st.markdown(f"""
-**Zuwachs auf einem Abschnitt.** Für jede Fahrt rechnen wir:
-*Verspätung bei Ankunft in {nxt}* minus *Verspätung bei Abfahrt in {name}*.
-Kommt ein Zug mit 12 Minuten aus {name} und mit 15 Minuten in {nxt} an, sind
-auf dem Abschnitt 3 Minuten dazugekommen. Fährt er Zeit heraus, ist der Wert
-negativ. Über {de(row_next['n_run'], 0)} Fahrten gemittelt sind es hier
-**{de(row_next['run_gain'], 2)} Minuten**. Das bestimmt die Farbe der Linie.
-
-**Zuwachs beim Halt** ist entsprechend Abfahrt minus Ankunft am selben Halt,
-in {name} im Schnitt {de(row['dwell_gain'], 2)} Minuten. Steigen viele Leute
-ein oder wird ein Zugteil angehängt, wächst die Verspätung schon im Bahnhof.
-
-Für den Zuwachs nehmen wir den **Durchschnitt**, nicht den Median: Nur
-Durchschnitte lassen sich entlang der Strecke aufaddieren, und die Summe der
-Zuwächse ergibt dann die Verspätung am Ende.
-""")
+    ex = report["example_trip"]
+    von, nach = report["example_section"]
+    row = section_row(whole, von, nach)
+    st.subheader("Der Zuwachs an einem echten Beispiel")
     st.markdown(f"""
-**Wo, nicht warum.** Der Zuwachs zeigt, wo Verspätung sichtbar wird. Wartet
-ein Zug vor einem Bahnhof, weil kein Gleis frei ist, zählt das zum Abschnitt
-davor, obwohl die Strecke nichts dafür kann. Ob es an der Strecke, am
-Fahrplan, an einer Baustelle oder an einem anderen Zug lag, steht nicht in den
-Daten.
+Der **Zuwachs** ist die Verspätung bei Ankunft am nächsten Halt minus die
+Verspätung bei Abfahrt am Halt davor. Er misst, wie viel Verspätung **auf
+diesem Abschnitt dazukommt** – egal, wie viel der Zug schon mitbringt.
 
-**Zu wenige Fahrten.** Neben jedem Wert steht, auf wie vielen Fahrten er
-beruht. Unter {MIN_TRIPS} Fahrten ist die Linie grau gestrichelt, und es gibt
-keine Schätzung. Bei 30 Fahrten sind 10-%- und 90-%-Wert jeweils durch drei
-Fahrten bestimmt; weniger halten wir nicht für belastbar.
+Ein echter Fall: **{ex["train"]} am {pd.Timestamp(ex["day"]):%d.%m.%Y}**.
 
-**Werktag oder Wochenende.** Ein Abschnitt kann montags früh kritisch sein und
-sonntags nicht, weil die Auslastung anders ist. Unter „Weitere Angaben“ lässt
-sich das Bild deshalb auf Mo–Fr oder Sa/So beschränken. Eine Auswahl nach
-Tageszeit gibt es nicht: Eine Zugnummer fährt jeden Tag zur selben Zeit, die
-Tageszeit ist also schon durch den Zug festgelegt.
+| | Verspätung |
+|---|---|
+| Abfahrt {von} (planmäßig {ex["dep_time"]} Uhr) | {ex["dep_von"]} Min. |
+| Ankunft {nach} ({ex["plan_min"]} Min. später geplant) | {ex["arr_nach"]} Min. |
+| **Zuwachs auf dem Abschnitt** | **{signed(ex["gain"], 0)} Min.** |
 
-**Wochenverlauf.** Baustellen stehen nicht in den Daten. Im aufklappbaren
-Wochenverlauf sieht man je Abschnitt den mittleren Zuwachs aller Fernzüge pro
-Kalenderwoche. Mehrere auffällige Wochen am Stück können eine Baustelle sein,
-belegen lässt es sich aus den Daten nicht. Weil jeder Monat nur einmal
-vorkommt, treffen wir keine Aussagen über Jahreszeiten.
+Der Zug war in Mannheim zwar {ex["arr_nach"]} Minuten zu spät, aber nur
+{ex["gain"]} davon sind zwischen Frankfurt und Mannheim entstanden. Den Rest
+hat er mitgebracht.
+
+Das machen wir für jede Fahrt und bilden den Durchschnitt. Auf
+{von} → {nach} sind das **{de(row["n"], 0)} Fahrten** und im Schnitt
+**{signed(row["gain"])} Minuten** Zuwachs.
 """)
 
 
-def section_model(report, bundle, sel, tables):
-    """3. The estimate: examples, features, models, calibration."""
-    est = sel["estimate"]
-    stops = stops_of(tables["catalog"], sel["train"])
-    months = report["months"]
-    pairs = report["pairs"]
-    rates = report["rates"]
-    feat = est.features.iloc[-1]
-    st.header("3. Die Schätzung ab der aktuellen Verspätung")
+def why_part(whole):
+    """3. Why gain and not the delay itself."""
+    st.header("3. Warum Zuwachs und nicht einfach die Verspätung?")
+    pairs = [("Frankfurt (Main) Hbf", "Mannheim Hbf"),
+             ("Mannheim Hbf", "Frankfurt (Main) Hbf")]
+    top = ranking(whole, "gain").iloc[0]
+    pairs.append((top["von"], top["nach"]))
+    regular = whole[whole["regular"] & (whole["n"] >= 300)]
+    blue = regular.sort_values("gain").iloc[0]
+    pairs.append((blue["von"], blue["nach"]))
+    rows = pd.DataFrame([section_row(whole, a, b) for a, b in pairs])
+    rows["name"] = rows["von"] + " →<br>" + rows["nach"]
+    fm = rows.iloc[0]
     st.markdown(f"""
-**Woraus das Modell lernt.** Jede frühere Fahrt liefert ein Beispiel für jedes
-Paar aus einem Halt und einem späteren Halt (höchstens 20 Halte weiter). Eine
-Fahrt mit 6 Halten ergibt so 15 Beispiele, etwa „ab Erfurt mit 12 Minuten,
-in München mit wie viel?“. Wir nehmen nur Beispiele, in denen der Zug am
-Abfahrtshalt 0 bis 180 Minuten verspätet war: Die Schätzung beginnt, wenn
-man die aktuelle Verspätung kennt. Im {month_name(months[0])} sind das
-**{de(pairs[months[0]], 0)} Beispiele**, davon lernt das Modell aus einer
-Zufallsauswahl von {de(report['train_sample'], 0)} (das reicht und spart
-Rechenzeit).
-
-**Was das Modell weiß** (für Ihre Auswahl, letzter Halt):
+Die naheliegende Zahl wäre die durchschnittliche Verspätung bei Ankunft.
+Sie sagt aber vor allem, **was ein Zug mitbringt**. Zwischen Frankfurt und
+Mannheim sieht man das deutlich: Die Züge kommen in Mannheim im Schnitt mit
+**{de(fm["arr_nach"])} Minuten** an, auf dem Abschnitt selbst kommen aber
+nur **{signed(fm["gain"])} Minuten** dazu. Wer nur die Ankunftsverspätung
+zeigt, würde Mannheim–Frankfurt zum Engpass erklären, obwohl die
+Verspätung woanders entstanden ist.
 """)
-    rows = [
-        ("Zugart", feat["tt"], "ICE, IC, EC oder ECE"),
-        ("Zugnummer, übersetzt in eine Zahl", f"{de(feat['rate'], 2)} Min. "
-         "pro Stunde Fahrt", "siehe unten"),
-        ("Aktueller Halt", feat["origin"], "bekannter Bahnhof"
-         if feat["origin_known"] else "seltener Bahnhof, als „Sonstige“"),
-        ("Zielhalt", feat["dest"], "bekannter Bahnhof"
-         if feat["dest_known"] else "seltener Bahnhof, als „Sonstige“"),
-        ("Halte dazwischen", str(int(feat["n_stops"])), ""),
-        ("Planmäßige Fahrzeit", f"{int(feat['plan_min'])} Min.", ""),
-        ("Aktuelle Verspätung", f"{int(feat['dep_d'])} Min.", ""),
-        ("Uhrzeit der Abfahrt (Stunde)", f"{int(feat['hr'])} Uhr", ""),
-        ("Wochentag", WEEKDAYS[int(feat["wd"]) - 1], ""),
-    ]
-    st.dataframe(pd.DataFrame(rows, columns=["Merkmal", "Wert", "Hinweis"]),
-                 hide_index=True, width="stretch")
+    st.plotly_chart(charts.compare_chart(rows), width="stretch",
+                    config={"displayModeBar": False})
     st.markdown(f"""
-**Die Zugnummer als Zahl.** Eine Zugnummer ist ein Name, keine Größe; „ICE
-1001“ ist nicht „kleiner“ als „ICE 1003“. Wir übersetzen sie deshalb in das,
-was sie über Verspätung verrät: Wie viele Minuten Verspätung sammelt dieser
-Zug im {month_name(months[0])} pro Stunde Fahrt? Je Fahrt: Verspätung am
-letzten Halt minus Verspätung am ersten, geteilt durch die geplante
-Fahrzeit; über alle Fahrten des Zuges zusammengezählt. Damit ein Zug mit
-wenigen Fahrten keinen Extremwert bekommt, rechnen wir
-{rates['prior_hours']} Stunden „Durchschnittszug“ dazu (im Mittel
-{de(rates['overall'], 2)} Min. pro Stunde). Für {sel['train']} ergibt das
-**{de(feat['rate'], 2)} Minuten pro Stunde**; bei 8 von 10 Zügen liegt der
-Wert zwischen {de(rates['p10'], 2)} und {de(rates['p90'], 2)}. Diese
-Übersetzung stammt nur aus dem Lernmonat, damit der Test fair bleibt.
-
-**Bahnhöfe.** Das Verfahren kann höchstens 255 verschiedene Werte pro Merkmal
-unterscheiden. Die 240 häufigsten Bahnhöfe behalten ihren Namen, alle anderen
-heißen „Sonstige“.
-
-**Fünf Modelle statt einem.** Wir trainieren fünf Modelle mit dem Verfahren
-*Gradient Boosting* (scikit-learn, `HistGradientBoostingRegressor`). Gradient
-Boosting baut viele kleine Entscheidungsbäume nacheinander, jeder korrigiert
-die Fehler der vorherigen. Ein Baum fragt zum Beispiel „Verspätung jetzt über
-20 Minuten? Mehr als 4 Halte bis zum Ziel?“ und gibt am Ende eine Zahl aus.
-
-Der Unterschied der fünf Modelle liegt darin, wofür sie bestraft werden. Das
-90-%-Modell soll eine Grenze finden, unter der 90 % der Fälle liegen. Liegt
-die echte Verspätung darüber, zählt der Fehler neunmal so stark wie
-darunter. So lernt das Modell, lieber etwas zu hoch zu schätzen. Beim
-50-%-Modell zählen beide Richtungen gleich, es landet beim Median. Die fünf
-Modelle (10, 25, 50, 75, 90 %) liefern für dieselbe Eingabe fünf Grenzen.
-Kreuzen sich zwei Grenzen, sortieren wir sie.
-
-**Warum nicht einfach nachschlagen?** Man könnte für jeden Zug nachsehen, wie
-es früher von Erfurt nach München lief. Bei 12 Minuten Verspätung in Erfurt
-gibt es dafür aber kaum frühere Fahrten. Das Modell nutzt auch andere Züge auf
-denselben Abschnitten und lernt, wie sich eine Verspätung von 12 Minuten
-allgemein weiterentwickelt.
+Grau ist die Ankunftsverspätung, farbig der Zuwachs. Auf
+**{top["von"]} → {top["nach"]}** entsteht tatsächlich viel
+({signed(top["gain"])} Minuten), auf **{blue["von"]} → {blue["nach"]}** wird
+im Schnitt sogar aufgeholt ({signed(blue["gain"])} Minuten) – meist, weil
+der Fahrplan dort etwas Reserve enthält.
 """)
-    shifts = report["calibration"]["shifts"]
-    test = report["test"]
-    st.subheader("Nachjustieren am zweiten Monat")
+
+
+def per_hour_part(whole):
+    """4. Per hour of travel."""
+    st.header("4. Je Abschnitt oder je Stunde Fahrt?")
+    regular = whole[whole["regular"] & (whole["n"] >= 300)]
+    long = regular.sort_values("plan_min", ascending=False).iloc[0]
+    short = regular[regular["plan_min"] <= 20].sort_values(
+        "per_hour", ascending=False).iloc[0]
     st.markdown(f"""
-Ein Modell kann systematisch zu eng oder zu weit liegen. Deshalb prüfen wir
-im {month_name(months[1])}, den es beim Lernen nicht gesehen hat, jede der
-fünf Grenzen einzeln: Liegen wirklich 90 % der echten Werte unter der
-90-%-Grenze? Wenn nicht, verschieben wir sie um so viele Minuten, dass es
-stimmt. Die Verschiebung ist der 90-%-Wert der Abweichungen „echter Wert
-minus Grenze“. Vorher lagen im {month_name(months[1])}
-{percent(report['calibration']['coverage_before'], 1)} der Fälle in der
-Spanne vom 10-%- bis 90-%-Wert.
-""")
-    st.dataframe(pd.DataFrame({
-        "Grenze": ["10 %", "25 %", "50 %", "75 %", "90 %"],
-        "Verschiebung (Min.)": [de(shifts[q], 2) for q in QUANTILE_NAMES],
-        "Treffer im Test vorher": [percent(test["hits_raw"][q], 1)
-                                   for q in QUANTILE_NAMES],
-        "Treffer im Test nachher": [percent(test["hits"][q], 1)
-                                    for q in QUANTILE_NAMES],
-    }), hide_index=True, width="stretch")
-    st.caption("„Treffer“ heißt hier: Anteil der Testfälle, deren echte "
-               "Verspätung unter dieser Grenze lag. Ideal wäre jeweils der "
-               "Wert in der ersten Spalte.")
+Ein langer Abschnitt ohne Halt hat mehr Zeit, Verspätung zu sammeln, als
+ein kurzer. Deshalb lässt sich die Farbe umschalten auf **Minuten je Stunde
+Fahrt**: Zuwachs geteilt durch die geplante Fahrzeit in Stunden.
 
-    st.subheader("Von fünf Grenzen zu „höchstens 10 Minuten“")
-    g = est.goal
-    q = g[QUANTILE_NAMES].to_numpy(dtype=float)
-    x = 10
-    p = prob_at_most(q, x)
-    text = (f"Für Ihre Auswahl liegen die fünf Grenzen am Ziel bei "
-            f"**{' / '.join(de(v, 1) for v in q)} Minuten**. ")
-    if q[0] <= x < q[-1]:
-        i = int(np.searchsorted(q, x, side="right")) - 1
-        levels = [10, 25, 50, 75, 90]
-        text += (f"{x} Minuten liegt zwischen der {levels[i]}-%-Grenze "
-                 f"({de(q[i], 1)}) und der {levels[i + 1]}-%-Grenze "
-                 f"({de(q[i + 1], 1)}). Auf der Geraden dazwischen ergibt das "
-                 f"**{de(100 * p, 0)} %**, angezeigt gerundet auf 5 %.")
-    elif x < q[0]:
-        text += (f"{x} Minuten liegt unter der 10-%-Grenze, also zeigen wir "
-                 "„unter 10 %\“.")
-    else:
-        text += (f"{x} Minuten liegt über der 90-%-Grenze, also zeigen wir "
-                 "„über 90 %\“.")
+- **{long["von"]} → {long["nach"]}**: {signed(long["gain"])} Minuten Zuwachs
+  bei {de(long["plan_min"], 0)} Minuten Fahrzeit, also
+  {signed(long["per_hour"])} Minuten je Stunde.
+- **{short["von"]} → {short["nach"]}**: {signed(short["gain"])} Minuten bei
+  nur {de(short["plan_min"], 0)} Minuten Fahrzeit, also
+  {signed(short["per_hour"])} Minuten je Stunde.
+
+Je Abschnitt beantwortet „Wo verliere ich als Fahrgast die meiste Zeit?“,
+je Stunde „Wo ist das Netz am stärksten gestört?“. Beides ist richtig, nur
+eine andere Frage.
+""")
+
+
+def dwell_part(tables):
+    """5. Delay while standing."""
+    st.header("5. Verspätung beim Halten")
+    stations = tables["stations"]
+    big = stations[stations["n_dwell"] >= 3000].sort_values(
+        "dwell_gain", ascending=False)
+    worst, best = big.iloc[0], big.iloc[-1]
+    st.markdown(f"""
+Verspätung entsteht nicht nur unterwegs, sondern auch beim Halten: wenn
+das Ein- und Aussteigen länger dauert als geplant oder ein Zug auf einen
+Anschluss wartet. Das messen wir als Verspätung bei Abfahrt minus
+Verspätung bei Ankunft am selben Bahnhof.
+
+Unter den großen Bahnhöfen (mindestens 3.000 Halte) kommt in
+**{worst["st"]}** am meisten dazu ({signed(worst["dwell_gain"])} Minuten im
+Schnitt), in **{best["st"]}** am wenigsten
+({signed(best["dwell_gain"])} Minuten). Auf der Karte steht der Wert, wenn
+man mit der Maus auf einen Bahnhofspunkt zeigt. In der Ansicht „Halt für
+Halt“ einer Verbindung ist er ein eigener Balken.
+""")
+
+
+def map_part(tables, report):
+    """6. How the map is drawn."""
+    st.header("6. Wie die Karte entsteht")
+    whole = sections_for(tables["sections"], "alle", "alle")
+    net = undirected(whole[whole["regular"]], tables["stations"])
+    pair = net[(net["a"] == "Frankfurt (Main) Hbf")
+               & (net["b"] == "Mannheim Hbf")]
+    days = report["n_days"]
+    need = int(REGULAR_SHARE * days)
+    n_regular = int(whole["regular"].sum())
+    temp = whole[~whole["regular"] & (whole["n"] >= MIN_TRIPS)]
+    detour = temp.sort_values("gain", ascending=False).iloc[0]
+    text = f"""
+- **Linien**: Jede Linie verbindet zwei Bahnhöfe auf gerader Strecke. Den
+  echten Gleisverlauf kennen die Daten nicht. Die Koordinaten der Bahnhöfe
+  stammen aus der offenen Bahnhofsliste der DB (db-stations); alle
+  {report["stations"]["all"]} Bahnhöfe ließen sich zuordnen.
+- **Beide Richtungen**: Auf der Karte liegen Hin- und Rückrichtung
+  übereinander. Wir zeigen deshalb den gemeinsamen Durchschnitt,
+  gewichtet nach der Zahl der Fahrten. Fährt man mit der Maus auf die Linie,
+  stehen beide Richtungen einzeln da."""
+    if not pair.empty:
+        p = pair.iloc[0]
+        text += f""" Frankfurt–Mannheim: zusammen {signed(p["gain"])} Minuten
+  bei {de(p["n"], 0)} Fahrten."""
+    text += f"""
+- **Dicke**: Die meistbefahrene Hälfte der Abschnitte ist dicker gezeichnet.
+  Abschnitte mit mehr als {charts.LONG_SECTION} Minuten Fahrt ohne Halt
+  (etwa Sprinter-Züge) sind dünn, weil sie quer über andere Linien laufen
+  und sonst die Halte dazwischen verdecken würden. Sie haben fast immer viel
+  Zuwachs, schon weil die Fahrt so lang ist.
+- **Grau**: Unter {MIN_TRIPS} Fahrten ist ein Durchschnitt zu zufällig. Bei
+  so wenigen Fahrten kann eine einzige stark verspätete Fahrt den Wert um
+  mehrere Minuten verschieben.
+- **Zeitweise befahrene Abschnitte**: {n_regular} Abschnitte wurden an
+  mindestens der Hälfte der {days} Tage befahren (also an mindestens {need}
+  Tagen). Die übrigen sind oft Umleitungen während einer Baustelle und
+  standardmäßig ausgeblendet. Beispiel: **{detour["von"]} →
+  {detour["nach"]}** wurde nur an {detour["n_days"]} Tagen befahren, mit
+  {signed(detour["gain"])} Minuten Zuwachs im Schnitt. Würden wir solche
+  Abschnitte mitzählen, stünden Umleitungen oben in der Rangliste statt der
+  dauerhaften Engpässe.
+"""
     st.markdown(text)
-    st.markdown(f"""
-**Anschluss:** Bei {sel['transfer'] or 'einer'} Minuten Umstiegszeit ist die
-Frage „Verspätung am Ziel höchstens so groß wie die Umstiegszeit?“. Wir
-nehmen dabei an, dass der Anschlusszug pünktlich fährt, und rechnen keine
-Mindest-Umstiegszeit ein. Die Umstiegszeit kommt aus der Buchung der Person,
-deshalb brauchen wir keine pauschale Annahme je Bahnhof.
 
-**Ankunftszeit:** planmäßige Ankunft ({clock(est.planned_arrival)} Uhr) plus
-die Grenze in Minuten.
+
+SPOKEN = {"morgens": "morgens", "tagsueber": "tagsüber",
+          "abends": "zum Feierabend", "nachts": "abends/nachts"}
+
+
+def when_part(tables):
+    """7. When."""
+    st.header("7. Wann: Uhrzeit, Wochentag, Monat")
+    labels = ", ".join(f"{v.split(' (')[0]} {v.split(' (')[1][:-1]}"
+                       for k, v in BANDS.items() if k != "alle")
+    sec = tables["sections"]
+    rows = sec[(sec["von"] == "Frankfurt (Main) Hbf")
+               & (sec["nach"] == "Mannheim Hbf") & (sec["grp"] == "alle")
+               & (sec["band"] != "alle")].set_index("band")
+    example = ""
+    if len(rows) == 4:
+        example = (" Frankfurt → Mannheim zum Beispiel: " + ", ".join(
+            f"{SPOKEN[b]} {signed(rows.loc[b, 'gain'])}"
+            for b in ("morgens", "tagsueber", "abends", "nachts"))
+            + " Minuten.")
+    st.markdown(f"""
+Jede Fahrt auf einem Abschnitt bekommt die **Uhrzeit**, zu der sie am
+ersten der beiden Halte planmäßig abfährt, und den **Wochentag**, an dem
+die ganze Fahrt begann. Daraus bilden wir Gruppen: {labels}; dazu
+Montag–Freitag und Samstag/Sonntag. Für jede Gruppe rechnen wir den Zuwachs
+genauso wie oben, nur über weniger Fahrten.{example}
+
+Der **Monatsverlauf** zeigt den Zuwachs je Monat, über ein ganzes Jahr. Er
+macht sichtbar, ob ein Abschnitt dauerhaft schwierig ist oder nur einige
+Monate lang – etwa während einer Baustelle – und ob es im Winter oder im
+Sommer schlechter läuft. Wer genauer hinsehen will, findet darunter den
+Verlauf Woche für Woche. In der Ansicht **„Monat für Monat“** läuft die
+ganze Karte als Film durch die zwölf Monate.
+
+**🚧 Hier könnte eine Baustelle sein.** Für jeden Abschnitt, der das ganze
+Jahr befahren wird, bestimmen wir einen *üblichen Monat*: den mittleren
+Wert (Median) der zwölf Monate. Ein einzelner schlechter Monat zieht ihn
+deshalb kaum nach oben. Ein Monat bekommt das Zeichen, wenn
+
+- mindestens **5 Minuten mehr** dazukamen als im üblichen Monat (bei
+  mindestens 30 Fahrten), oder
+- auf einem sonst viel befahrenen Abschnitt (ab 300 Fahrten im Monat)
+  **nicht einmal ein Viertel** der üblichen Züge fuhr – dann war die Strecke
+  vermutlich gesperrt und die Züge wurden umgeleitet.
+
+Beispiel: Köln Hbf → Aachen Hbf, sonst +3,0 Minuten, im Juli 2026
++16,2 Minuten bei 240 Fahrten. Ob dort wirklich gebaut wurde, steht nicht
+in den Daten. Das Zeichen sagt nur: Hier lohnt es sich, nachzusehen. Die Ursache selbst steht nicht in den Daten;
+wir sagen deshalb immer „wo“ und „wann“, nie „warum“.
 """)
 
 
-def section_test(report):
-    """4. How good is it? Honest evaluation on an unseen month."""
-    test = report["test"]
-    months = report["months"]
-    mae = test["mae"]
-    st.header("4. Wie gut ist die Schätzung?")
+def connection_part(report):
+    """8. Connections."""
+    st.header("8. Eine Verbindung von A nach B")
     st.markdown(f"""
-**Ehrlich trennen.** Lernen ({month_name(months[0])}), Nachjustieren
-({month_name(months[1])}) und Testen ({month_name(months[2])}) passieren auf
-verschiedenen, ganzen Monaten. Eine Störung trifft oft viele Züge am selben
-Tag; würde man einzelne Fahrten zufällig auf Lernen und Testen verteilen,
-kennte das Modell den Störungstag schon und sähe im Test zu gut aus. Mit
-ganzen Monaten passiert das nicht. Eine Baustelle, die über das Monatsende
-hinaus dauert, kann allerdings in zwei Monaten vorkommen.
+Für jede Zugnummer bestimmen wir ihre **übliche Haltefolge**: die
+Reihenfolge der Halte, die bei den meisten Fahrten vorkam, mit den
+Planzeiten einer dieser Fahrten. Das ergibt {de(report["n_trains"], 0)}
+Züge, die mindestens fünfmal gefahren sind. Einen Reiseplaner mit Umstiegen
+bauen wir bewusst nicht: Dafür fehlen in den Daten die Regionalzüge, und
+die Ergebnisse würden vom DB Navigator abweichen.
 
-**Testumfang:** {de(test['n_pairs'], 0)} Paare aus {de(test['n_trips'], 0)}
-Fahrten.
+Wählt man „Von“ und „Nach“, suchen wir alle Züge, die erst in A und später
+in B halten und im gewählten Zeitfenster in A abfahren. Welche Nummer ein
+Zug trägt, ist dabei egal: Züge, die **denselben Weg** fahren, fassen wir
+zusammen. Derselbe Weg heißt, jeder Halt des einen Zuges liegt höchstens
+10 km neben der Strecke des anderen und umgekehrt. Ob ein ICE in Siegburg
+hält oder nicht, ändert den Weg also nicht; ob er über Würzburg oder über
+Stuttgart fährt, schon. Von Düsseldorf nach München werden so aus 22 Zügen
+zwei Wege.
 
-**Vergleichsregeln.** Ein Modell ist nur sinnvoll, wenn es besser ist als
-einfache Regeln, die jeder im Kopf rechnen kann:
+Für jeden Weg zeigen wir:
 
-1. **„Verspätung bleibt gleich“:** 12 Minuten jetzt, 12 Minuten am Ziel.
-2. **„plus üblicher Zuwachs“:** aktuelle Verspätung plus das, was zwischen
-   diesen beiden Halten im {month_name(months[0])} üblicherweise dazukam
-   (Median über alle Fernzüge auf diesem Halte-Paar).
+- **Ø ab**: durchschnittliche Verspätung bei Abfahrt in A,
+- **Ø an**: durchschnittliche Verspätung bei Ankunft in B,
+- **dazu**: die Differenz, also was unterwegs dazukommt.
+
+Jeder Zug zählt mit seinen Fahrten, ein Zug mit 100 Fahrten also mehr als
+einer mit 20. Die Ansicht **Halt für Halt** zerlegt die Differenz in
+Abschnitte und Halte. Gezeigt werden die Halte, an denen Züge mit
+mindestens drei Vierteln der Fahrten halten; seltenere Halte stecken im
+Abschnitt drumherum. Die Balken addieren sich fast genau zur gemessenen
+Ankunftsverspätung, die Abweichung liegt meist unter einer Minute.
 """)
-    cols = st.columns(3)
-    for col, name in zip(cols, ["Verspätung bleibt gleich",
-                                "plus üblicher Zuwachs", "Modell"]):
-        col.metric(name, f"{de(mae[name], 2)} Min.",
-                   help="Mittlerer absoluter Fehler: um wie viele Minuten "
-                        "der wahrscheinliche Wert im Schnitt danebenlag.")
-    best_rule = min(mae["Verspätung bleibt gleich"],
-                    mae["plus üblicher Zuwachs"])
+
+
+def limits_part(report):
+    """9. Limits."""
+    st.header("9. Was der Demonstrator nicht kann")
     st.markdown(f"""
-**Mittlerer Fehler** (oben): Für jeden Testfall nehmen wir den Abstand
-zwischen geschätzter (Median) und echter Verspätung, ohne Vorzeichen, und
-mitteln. Das Modell liegt im Schnitt {de(best_rule - mae['Modell'], 2)}
-Minuten näher als die bessere Regel. Je weiter das Ziel, desto größer der
-Abstand:
-""")
-    st.plotly_chart(charts.distance_chart(test["by_distance"]),
-                    width="stretch", config={"displayModeBar": False})
-    by = pd.DataFrame(test["by_distance"])
-    st.dataframe(pd.DataFrame({
-        "Halte bis Ziel": by["Halte"],
-        "Fälle": by["n"].map(lambda v: de(v, 0)),
-        "Spanne im Schnitt (Min.)": by["Breite"].map(lambda v: de(v, 1)),
-        "Echter Wert in der Spanne": by["Treffer"].map(percent),
-    }), hide_index=True, width="stretch")
-    st.markdown(f"""
-**Stimmt die Spanne?** Die Spanne vom 10-%- bis zum 90-%-Wert verspricht
-„vier von fünf Fällen“. Im Test lag der echte Wert
-**{percent(test['coverage'], 1)}** der Fälle darin (vor dem Nachjustieren
-{percent(test['coverage_raw'], 1)}). Verlangt haben wir 77 bis 83 %. Die
-Spanne ist im Schnitt {de(test['width'], 1)} Minuten breit; je mehr Halte
-noch kommen, desto breiter ist sie, und das ist richtig so.
-
-80 % ist eine Konvention: „vier von fünf“ lässt sich gut vermitteln, „drei
-von vier“ ginge auch. Entscheidend ist nur, dass die Angabe stimmt.
-
-**Quantilverlust** (der Wert, den die fünf Modelle beim Lernen klein halten,
-gemittelt über alle fünf Grenzen): {de(test['pinball_raw'], 3)} vor,
-{de(test['pinball'], 3)} nach dem Nachjustieren. Er ist nützlich, um
-Modellvarianten zu vergleichen, aber schwer anschaulich zu deuten.
-
-**Stimmen die Wahrscheinlichkeiten?** Zeigt die App „etwa 70 %“, sollte das
-in etwa 70 von 100 solchen Fällen auch eintreten. Für jede der vier Grenzen
-haben wir die Testfälle nach angezeigter Wahrscheinlichkeit gruppiert und
-gezählt, wie oft die Verspätung wirklich darunter blieb. Liegen die Punkte auf
-der gestrichelten Linie, stimmt die Angabe.
-""")
-    gap = np.mean([r["observed"] - r["predicted"]
-                   for r in test["reliability"]])
-    if abs(gap) < 0.02:
-        verdict = "Die angezeigten Wahrscheinlichkeiten stimmen im Mittel."
-    elif gap > 0:
-        verdict = (f"Die App ist **etwas zu vorsichtig**: Was sie anzeigt, "
-                   f"trat im Schnitt {de(100 * gap, 0)} Prozentpunkte "
-                   f"häufiger ein. Ein Grund: Der Testmonat "
-                   f"{month_name(months[2])} war pünktlicher als der Monat "
-                   f"zum Nachjustieren. Das ist der ehrliche Preis dafür, "
-                   f"dass wir nicht am Testmonat nachjustieren.")
-    else:
-        verdict = (f"Die App ist **etwas zu optimistisch**: Was sie anzeigt, "
-                   f"trat im Schnitt {de(-100 * gap, 0)} Prozentpunkte "
-                   f"seltener ein.")
-    st.markdown(verdict)
-    st.plotly_chart(charts.reliability_chart(test["reliability"]),
-                    width="stretch", config={"displayModeBar": False})
-    st.dataframe(pd.DataFrame({
-        "Grenze": [f"höchstens {r['x']} Min." for r in test["reliability"]],
-        "im Schnitt angezeigt": [percent(r["predicted"])
-                                 for r in test["reliability"]],
-        "tatsächlich eingetreten": [percent(r["observed"])
-                                    for r in test["reliability"]],
-    }), hide_index=True, width="stretch")
-
-
-def section_limits(report):
-    """5. Limits and assumptions."""
-    st.header("5. Grenzen und Annahmen")
-    st.markdown(f"""
-- Grundlage sind **frühere Fahrten** derselben Zugnummer. Wir nehmen an, dass
-  die Monate {", ".join(month_name(m) for m in report['months'])} die heutige
-  Lage abbilden.
-- **Baustellen, Sonderfahrpläne und aktuelle Störungen** kennt der
-  Demonstrator nicht. An einem Sturmtag weiß er nichts vom Sturm.
-- Er **sucht keine Verbindungen**. Den gültigen Fahrplan kennt die Person aus
-  ihrer Buchung; wir nutzen die übliche Halteliste des Zuges.
-- Die Schätzung **beginnt, wenn die aktuelle Verspätung bekannt ist**. Vor der
-  Abfahrt zeigt das Verlaufsbild nur, wie der Zug bisher lief.
-- Er zeigt, **wo** Verspätung entsteht, **nicht warum**.
-- Eine Zugnummer kann an manchen Tagen anders fahren (andere Halte). Im Bild
-  zeigen wir die häufigste Halteliste.
-- **Noch offen gegenüber dem Exposé:** Lernzeitraum ab November 2025 statt
-  eines Monats; die Intervalle für die Profilwerte (Bootstrap) sind noch nicht
-  umgesetzt, weil die passende Blockgröße noch entschieden wird.
+- **Keine Ursachen.** Wartet ein Zug vor einem Bahnhof auf ein freies Gleis,
+  zählt das zum Abschnitt davor. Wir sehen, wo Verspätung sichtbar wird,
+  nicht, wer oder was sie verursacht hat.
+- **Keine Vorhersage.** Alle Zahlen beschreiben vergangene Fahrten
+  ({period(report)}). Ob es morgen genauso ist, sagen sie nicht.
+- **Nur Fernverkehr.** Regionalzüge und S-Bahnen auf denselben Gleisen sind
+  nicht dabei, obwohl sie die Engpässe mitverursachen.
+- **Durchschnitte.** Ein Durchschnitt reagiert auf einzelne sehr große
+  Verspätungen. Deshalb zeigen wir zusätzlich, in wie viel Prozent der
+  Fahrten 5 Minuten oder mehr dazukamen.
+- **Vier Monate.** Jahreszeiten (Winter, Ferien) sind damit nur teilweise
+  abgedeckt.
 """)
 
 
@@ -439,24 +344,18 @@ def render():
     """Draw the page."""
     tables = load_tables()
     report = tables["report"]
-    bundle = load_model()
-    sel = current_selection(tables)
+    whole = sections_for(tables["sections"], "alle", "alle")
     st.title("So rechnen wir")
-    st.markdown("""
-Diese Seite erklärt jede Zahl der Hauptseite: woher sie kommt, wie wir sie
-berechnen und wie gut sie ist. Die Beispiele beziehen sich auf Ihre aktuelle
-Auswahl auf der Seite „Meine Fahrt“ und ändern sich mit.
-
-**In einem Satz:** Wir setzen aus öffentlichen Bahn-Daten jede Fernzugfahrt
-Halt für Halt zusammen, zeigen für einen Zug, wie sich seine Verspätung
-früher entwickelt hat, und schätzen mit fünf Modellen, wie es ab der
-aktuellen Verspätung weitergeht, geprüft an einem Monat, den die Modelle nie
-gesehen haben.
-""")
-    st.page_link(st.session_state["trip_page"], label="Zurück zu Meine Fahrt",
-                 icon=":material/arrow_back:")
-    section_data(report, tables["daily"])
-    section_profile(tables, sel)
-    section_model(report, bundle, sel, tables)
-    section_test(report)
-    section_limits(report)
+    st.markdown("Diese Seite erklärt jede Zahl auf der Karte – mit echten "
+                "Werten aus den Daten. Alle Beispiele werden beim Start neu "
+                "aus denselben Dateien berechnet, die auch die Karte "
+                "nutzt.")
+    data_part(report, tables["daily"])
+    section_part(report, whole)
+    why_part(whole)
+    per_hour_part(whole)
+    dwell_part(tables)
+    map_part(tables, report)
+    when_part(tables)
+    connection_part(report)
+    limits_part(report)

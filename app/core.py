@@ -1,51 +1,56 @@
-"""Data loading and the estimate itself. No Streamlit layout code here."""
+"""Data loading and small calculations. No Streamlit layout code here."""
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "processed" / "app"
-QUANTILE_NAMES = ["q10", "q25", "q50", "q75", "q90"]
-QUANTILE_LEVELS = np.array([0.1, 0.25, 0.5, 0.75, 0.9])
-THRESHOLDS = (5, 10, 15, 30)
 MIN_TRIPS = 30
-WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag",
-            "Samstag", "Sonntag"]
+# A section counts as "regular" when it was served on at least this share
+# of all days. Rarer sections are often detours during construction work.
+REGULAR_SHARE = 0.5
+GROUPS = {"alle": "Alle Tage", "werktags": "Mo–Fr", "wochenende": "Sa/So"}
+BANDS = {"alle": "Ganzer Tag", "morgens": "Morgens (5–9 Uhr)",
+         "tagsueber": "Tagsüber (9–16 Uhr)",
+         "abends": "Feierabend (16–20 Uhr)",
+         "nachts": "Abends/Nachts (20–5 Uhr)"}
+METRICS = {"gain": "Minuten je Abschnitt", "per_hour": "Minuten je Stunde Fahrt"}
 MONTHS = {"01": "Januar", "02": "Februar", "03": "März", "04": "April",
           "05": "Mai", "06": "Juni", "07": "Juli", "08": "August",
           "09": "September", "10": "Oktober", "11": "November",
           "12": "Dezember"}
-DEFAULT_ROUTE = ("Leipzig Hbf", "Erfurt Hbf", "München Hbf")
 
 
 # Loading ------------------------------------------------------------------
 
 def data_ready():
     """True once ``src/build_data.py`` has written its files."""
-    return (DATA_DIR / "report.json").exists()
+    report = DATA_DIR / "report.json"
+    if not report.exists():
+        return False
+    return json.loads(report.read_text("utf-8")).get("kind") == "netz"
 
 
 @st.cache_data
 def load_tables():
     """Small precomputed tables, read once per server process."""
-    return {
-        "catalog": pd.read_parquet(DATA_DIR / "catalog.parquet"),
-        "profile": pd.read_parquet(DATA_DIR / "profile.parquet"),
-        "weekly": pd.read_parquet(DATA_DIR / "weekly.parquet"),
-        "daily": pd.read_parquet(DATA_DIR / "daily.parquet"),
-        "report": json.loads((DATA_DIR / "report.json").read_text("utf-8")),
-    }
-
-
-@st.cache_resource
-def load_model():
-    """Quantile models, encodings and calibration shifts."""
-    return joblib.load(DATA_DIR / "model.joblib")
+    tables = {name: pd.read_parquet(DATA_DIR / f"{name}.parquet")
+              for name in ("stations", "sections", "weekly", "monthly",
+                           "catalog", "profile", "daily")}
+    tables["report"] = json.loads((DATA_DIR / "report.json")
+                                  .read_text("utf-8"))
+    sec = tables["sections"]
+    sec["per_hour"] = sec["gain"] / (sec["plan_min"] / 60)
+    days = tables["report"]["n_days"]
+    whole = sec[(sec["grp"] == "alle") & (sec["band"] == "alle")]
+    regular = whole.loc[whole["n_days"] >= REGULAR_SHARE * days,
+                        ["von", "nach"]]
+    keys = set(zip(regular["von"], regular["nach"]))
+    sec["regular"] = [k in keys for k in zip(sec["von"], sec["nach"])]
+    return tables
 
 
 # Formatting ---------------------------------------------------------------
@@ -56,22 +61,25 @@ def month_name(month):
     return f"{MONTHS[number]} {year}"
 
 
-def clock(minutes):
-    """Minutes after midnight -> 'HH:MM', wrapping over midnight."""
-    minutes = int(round(minutes)) % (24 * 60)
-    return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def to_minutes(text):
-    """'HH:MM' -> minutes after midnight."""
-    hours, minutes = text.split(":")
-    return int(hours) * 60 + int(minutes)
+def period(report):
+    """'August bis November 2026', 'Dezember 2025 bis November 2026'."""
+    first, last = report["months"][0], report["months"][-1]
+    start = month_name(first)
+    if first[:4] == last[:4]:
+        start = start.split()[0]
+    return f"{start} bis {month_name(last)}"
 
 
 def de(number, digits=1):
-    """German decimal comma."""
+    """German number format: 1.234,5."""
     return f"{number:,.{digits}f}".replace(",", " ").replace(".", ",") \
         .replace(" ", ".")
+
+
+def signed(number, digits=1):
+    """+1,2 / −0,4 with a real minus sign."""
+    text = de(abs(number), digits)
+    return ("+" if number >= 0 else "−") + text
 
 
 def percent(share, digits=0):
@@ -79,135 +87,404 @@ def percent(share, digits=0):
     return f"{de(100 * share, digits)} %"
 
 
-def chance(prob):
-    """Probability for display, rounded to 5 % and honest at the edges."""
-    if prob < 0.1:
-        return "unter 10 %"
-    if prob > 0.9:
-        return "über 90 %"
-    return f"etwa {int(round(prob * 20) * 5)} %"
+# Network ------------------------------------------------------------------
+
+SHORT_MONTHS = {"01": "Jan", "02": "Feb", "03": "Mär", "04": "Apr",
+                "05": "Mai", "06": "Jun", "07": "Jul", "08": "Aug",
+                "09": "Sep", "10": "Okt", "11": "Nov", "12": "Dez"}
 
 
-# Trains -------------------------------------------------------------------
-
-@st.cache_data
-def train_labels(catalog):
-    """Readable label per train: number, first and last stop, time."""
-    first = catalog.groupby("train").first()
-    last = catalog.groupby("train").last()
-    labels = (first.index + " · " + first["st"] + " → " + last["st"]
-              + " (ab " + first["dep_time"].fillna("") + ")")
-    order = sorted(labels.index, key=lambda t: (t.split()[0],
-                                                int(t.split()[1])
-                                                if t.split()[1].isdigit()
-                                                else 0))
-    return labels.loc[order]
+def month_short(month):
+    """'2026-03' -> 'Mär 2026'."""
+    year, number = month.split("-")
+    return f"{SHORT_MONTHS[number]} {year}"
 
 
-def default_train(catalog):
-    """A train that runs Leipzig -> Erfurt -> München, for the example."""
-    best, best_n = None, -1
-    for train, stops in catalog.groupby("train"):
-        names = list(stops["st"])
-        if all(s in names for s in DEFAULT_ROUTE):
-            idx = [names.index(s) for s in DEFAULT_ROUTE]
-            if idx == sorted(idx) and stops["n_trips"].iloc[0] > best_n:
-                best, best_n = train, stops["n_trips"].iloc[0]
-    return best or catalog["train"].iloc[0]
+def month_rows(tables, month):
+    """Directed sections in one month (all days, whole day).
 
-
-def stops_of(catalog, train):
-    """Stop list of one train, in order."""
-    return catalog[catalog["train"] == train].reset_index(drop=True)
-
-
-def profile_of(profile, train, group):
-    """Profile rows of one train for one day group, keyed by station."""
-    rows = profile[(profile["train"] == train) & (profile["group"] == group)]
-    rows = rows.set_index("st")
-    return rows[~rows.index.duplicated()]
-
-
-# Estimate -----------------------------------------------------------------
-
-@dataclass
-class Estimate:
-    """Result for one input: quantiles at every later stop up to the goal."""
-
-    stops: pd.DataFrame        # later stops with q10..q90 (calibrated)
-    raw: pd.DataFrame          # the same before calibration
-    features: pd.DataFrame     # model input, one row per later stop
-    planned_arrival: int       # minutes after midnight at the goal
-    delay: int
-
-    @property
-    def goal(self):
-        """Quantiles at the goal stop."""
-        return self.stops.iloc[-1]
-
-    def prob_at_most(self, minutes):
-        """P(delay at the goal <= minutes), read off the five quantiles."""
-        return prob_at_most(self.goal[QUANTILE_NAMES].to_numpy(dtype=float),
-                            minutes)
-
-
-def prob_at_most(quantiles, minutes):
-    """Linear interpolation between the five quantiles.
-
-    Outside the 10 % and 90 % quantile we only know the direction, so we
-    return 0.05 or 0.95 and the app shows "unter 10 %" / "über 90 %".
+    Planned run time and whether a section is served regularly come from
+    the whole year, so that a section keeps its line width and does not
+    count as a detour just because it was quiet in one month.
     """
-    if minutes < quantiles[0]:
-        return 0.05
-    if minutes >= quantiles[-1]:
-        return 0.95
-    return float(np.interp(minutes, quantiles, QUANTILE_LEVELS))
+    sec = tables["sections"]
+    whole = sec[(sec["grp"] == "alle") & (sec["band"] == "alle")]
+    rows = tables["monthly"]
+    rows = rows[rows["month"] == month].merge(
+        whole[["von", "nach", "plan_min", "regular", "n_days"]],
+        on=["von", "nach"])
+    rows["per_hour"] = rows["gain"] / (rows["plan_min"] / 60)
+    return rows.reset_index(drop=True)
 
 
-def estimate(bundle, stops, start, goal, delay, weekday):
-    """Arrival delay quantiles from ``start`` (now) to every stop up to goal.
+# A month is marked as a possible construction site on a section when
+# either much more delay was added than in its usual month, or far fewer
+# trains ran than usual (closure or detour).
+SITE_JUMP = 5.0         # minutes above the section's median month
+SITE_FEW = 0.25         # trips below this share of the usual month
+SITE_BUSY = 300         # ... only on sections with this many trips a month
 
-    ``weekday`` is 1 (Monday) to 7 (Sunday) like during training.
+
+def site_flags(tables):
+    """Possible construction sites: one row per section and month.
+
+    Only sections that are served all year (regular, enough trips) are
+    checked. The usual month is the median over the twelve months, so one
+    bad month does not hide itself. ``kind`` is "late" (much more delay)
+    or "few" (far fewer trains).
     """
-    dep_start = stops["dep_min"].iloc[start]
-    hour = to_minutes(stops["dep_time"].iloc[start]) // 60
+    sec = tables["sections"]
+    whole = sec[(sec["grp"] == "alle") & (sec["band"] == "alle")
+                & sec["regular"] & (sec["n"] >= 12 * MIN_TRIPS)]
+    months = tables["report"]["months"]
+    keys = whole[["von", "nach"]].merge(pd.DataFrame({"month": months}),
+                                        how="cross")
+    rows = keys.merge(tables["monthly"], on=["von", "nach", "month"],
+                      how="left").fillna({"n": 0})
+    by = rows.groupby(["von", "nach"])
+    rows["usual_n"] = by["n"].transform("median")
+    enough = rows["n"] >= MIN_TRIPS
+    rows["usual_gain"] = rows["gain"].where(enough).groupby(
+        [rows["von"], rows["nach"]]).transform("median")
+    late = enough & (rows["gain"] - rows["usual_gain"] >= SITE_JUMP)
+    few = (rows["usual_n"] >= SITE_BUSY) & (rows["n"] < SITE_FEW
+                                            * rows["usual_n"])
+    rows["kind"] = np.where(late, "late", np.where(few, "few", ""))
+    return rows[rows["kind"] != ""].reset_index(drop=True)
+
+
+def site_text(row):
+    """One line for the hover text and tables."""
+    if row["kind"] == "late":
+        return (f"{signed(row['gain'])} Min. statt sonst "
+                f"{signed(row['usual_gain'])} Min. ({de(row['n'], 0)} Fahrten)")
+    return (f"nur {de(row['n'], 0)} statt sonst rund "
+            f"{de(row['usual_n'], 0)} Fahrten")
+
+
+def sites_for_map(flags, month, stations):
+    """Construction signs of one month: one per section, both directions
+    together, placed in the middle of the line."""
+    rows = flags[flags["month"] == month].copy()
+    cols = ["lat", "lon", "hover"]
+    if rows.empty:
+        return pd.DataFrame(columns=cols)
+    rows["a"] = rows[["von", "nach"]].min(axis=1)
+    rows["b"] = rows[["von", "nach"]].max(axis=1)
+    rows["line"] = rows["von"] + " → " + rows["nach"] + ": " + rows.apply(
+        site_text, axis=1)
+    sites = rows.groupby(["a", "b"])["line"].agg("<br>".join).reset_index()
+    coords = stations.set_index("st")[["lat", "lon"]]
+    sites["lat"] = (sites["a"].map(coords["lat"])
+                    + sites["b"].map(coords["lat"])) / 2
+    sites["lon"] = (sites["a"].map(coords["lon"])
+                    + sites["b"].map(coords["lon"])) / 2
+    sites["hover"] = ("<b>Mögliche Baustelle</b><br>" + sites["line"]
+                      + "<br><i>Ursache steht nicht in den Daten</i>")
+    return sites.dropna(subset=["lat", "lon"])[cols]
+
+
+def sections_for(sections, group, band):
+    """Directed sections for one day group and time band."""
+    rows = sections[(sections["grp"] == group) & (sections["band"] == band)]
+    return rows.reset_index(drop=True)
+
+
+def undirected(rows, stations):
+    """Merge both directions of a section into one line for the map.
+
+    Means are weighted by the number of trips; the numbers per direction
+    stay available for the hover text.
+    """
+    rows = rows.copy()
+    swap = rows["von"] > rows["nach"]
+    rows["a"] = np.where(swap, rows["nach"], rows["von"])
+    rows["b"] = np.where(swap, rows["von"], rows["nach"])
+    rows["w_gain"] = rows["gain"] * rows["n"]
+    rows["w_plan"] = rows["plan_min"] * rows["n"]
+    rows["label"] = (rows["von"] + " → " + rows["nach"] + ": "
+                     + rows["gain"].map(signed) + " Min. ("
+                     + rows["n"].map(lambda n: de(n, 0)) + " Fahrten)")
+    net = rows.groupby(["a", "b"]).agg(
+        n=("n", "sum"), w_gain=("w_gain", "sum"), w_plan=("w_plan", "sum"),
+        regular=("regular", "max"), labels=("label", "<br>".join)
+    ).reset_index()
+    net["gain"] = net["w_gain"] / net["n"]
+    net["plan_min"] = net["w_plan"] / net["n"]
+    net["per_hour"] = net["gain"] / (net["plan_min"] / 60)
+    coords = stations.set_index("st")[["lat", "lon"]]
+    for end in ("a", "b"):
+        net[f"lat_{end}"] = net[end].map(coords["lat"])
+        net[f"lon_{end}"] = net[end].map(coords["lon"])
+    return net.dropna(subset=["lat_a", "lat_b"]).drop(
+        columns=["w_gain", "w_plan"])
+
+
+def ranking(rows, metric, regular=True, top=10):
+    """The directed sections with the largest gain."""
+    rows = rows[(rows["n"] >= MIN_TRIPS) & (rows["regular"] == regular)]
+    return rows.sort_values(metric, ascending=False).head(top)
+
+
+# Connections --------------------------------------------------------------
+
+def stations_served(catalog):
+    """All stations that appear in a train's stop list, sorted."""
+    return sorted(catalog["st"].unique())
+
+
+def destinations(catalog, origin):
+    """Stations reachable from ``origin`` without changing trains."""
+    at = catalog.loc[catalog["st"] == origin, ["train", "pos"]]
+    later = catalog.merge(at, on="train", suffixes=("", "_o"))
+    return sorted(later.loc[later["pos"] > later["pos_o"], "st"].unique())
+
+
+def direct_trains(catalog, profile, origin, goal, group):
+    """All trains that stop at ``origin`` and later at ``goal``.
+
+    For each train: planned times, number of trips, mean delay when it
+    leaves ``origin``, mean delay when it arrives at ``goal`` and the
+    difference (what is added on the way).
+    """
+    a = catalog[catalog["st"] == origin][["train", "pos", "dep_time"]]
+    b = catalog[catalog["st"] == goal][["train", "pos", "arr_time"]]
+    both = a.merge(b, on="train", suffixes=("_a", "_b"))
+    both = both[both["pos_a"] < both["pos_b"]]
+    prof = profile[profile["grp"] == group].set_index(["train", "st"])
     rows = []
-    for j in range(start + 1, goal + 1):
+    for item in both.itertuples():
+        start = prof.loc[(item.train, origin)] \
+            if (item.train, origin) in prof.index else None
+        end = prof.loc[(item.train, goal)] \
+            if (item.train, goal) in prof.index else None
+        if start is None or end is None:
+            continue
         rows.append({
-            "tt": stops["tt"].iloc[0], "train": stops["train"].iloc[0],
-            "origin": stops["st"].iloc[start], "dest": stops["st"].iloc[j],
-            "n_stops": j - start,
-            "plan_min": int(stops["arr_min"].iloc[j] - dep_start),
-            "dep_d": delay, "hr": hour, "wd": weekday,
+            "train": item.train, "ab": item.dep_time, "an": item.arr_time,
+            "pos_a": item.pos_a, "pos_b": item.pos_b,
+            "n": int(min(start["n"], end["n"])),
+            "dep_mean": start["dep_mean"], "arr_mean": end["arr_mean"],
+            "added": end["arr_mean"] - start["dep_mean"],
         })
     frame = pd.DataFrame(rows)
-    shown = frame.copy()
-    for column, values in bundle["categories"].items():
-        known = frame[column].where(frame[column].isin(values), "Sonstige")
-        frame[column] = pd.Categorical(known, categories=values)
-    frame["rate"] = frame["train"].map(bundle["rates"]).fillna(
-        bundle["overall_rate"])
-    shown["rate"] = frame["rate"]
-    shown["origin_known"] = frame["origin"].astype(str) != "Sonstige"
-    shown["dest_known"] = frame["dest"].astype(str) != "Sonstige"
-    raw = np.column_stack([bundle["models"][q].predict(
-        frame[bundle["features"]]) for q in QUANTILE_NAMES])
-    shifts = np.array([bundle["shifts"][q] for q in QUANTILE_NAMES])
-    cal = np.sort(raw + shifts, axis=1)
-    raw = np.sort(raw, axis=1)
-    later = stops.iloc[start + 1:goal + 1].reset_index(drop=True)
-    first_clock = to_minutes(stops["dep_time"].iloc[0]
-                             or stops["arr_time"].iloc[0])
-    planned = first_clock + int(stops["arr_min"].iloc[goal])
-    return Estimate(
-        stops=later.assign(**dict(zip(QUANTILE_NAMES, cal.T))),
-        raw=later.assign(**dict(zip(QUANTILE_NAMES, raw.T))),
-        features=shown, planned_arrival=planned, delay=delay)
+    if frame.empty:
+        return frame
+    return frame.sort_values("ab").reset_index(drop=True)
 
 
-def trips_behind(prof, stops, start, goal):
-    """How many earlier trips the estimate can lean on (the smaller count
-    of trips with a known delay at the current stop and at the goal)."""
-    names = [stops["st"].iloc[start], stops["st"].iloc[goal]]
-    counts = [int(prof["n"].get(name, 0)) for name in names]
-    return min(counts)
+# Two trains run "the same way" when every stop of one lies within this many
+# kilometres of the other's line, and the other way round. Skipping
+# Siegburg or stopping in Köln Messe/Deutz instead of Köln Hbf stays the
+# same way; via Würzburg instead of Stuttgart does not.
+CORRIDOR_KM = 10
+# A stop belongs to a way when trains with at least this share of its
+# trips stop there. Stops only a few trains make are skipped.
+KEY_SHARE = 0.75
+BAND_HOURS = {"morgens": (5, 9), "tagsueber": (9, 16), "abends": (16, 20),
+              "nachts": (20, 29)}
+
+
+def in_band(time, band):
+    """True if a planned time like '06:20' lies in the time band."""
+    if band == "alle":
+        return True
+    hour = int(time[:2])
+    lo, hi = BAND_HOURS[band]
+    return lo <= hour < hi or lo <= hour + 24 < hi
+
+
+def _plane(lat, lon):
+    """Coordinates in kilometres on a flat map around Germany."""
+    return np.c_[np.asarray(lon) * 111.3 * np.cos(np.radians(51)),
+                 np.asarray(lat) * 111.3]
+
+
+def _off_line(points, line):
+    """Largest distance in km of any of ``points`` from the polyline."""
+    worst = 0.0
+    for p in points:
+        if len(line) == 1:
+            best = np.linalg.norm(p - line[0])
+        else:
+            a, b = line[:-1], line[1:]
+            ab = b - a
+            length = (ab ** 2).sum(axis=1)
+            t = np.where(length > 0,
+                         ((p - a) * ab).sum(axis=1) / np.maximum(length, 1e-9),
+                         0.0).clip(0, 1)
+            best = np.linalg.norm(a + t[:, None] * ab - p, axis=1).min()
+        worst = max(worst, best)
+    return worst
+
+
+def short(name):
+    """'Mannheim Hbf' -> 'Mannheim', for compact labels."""
+    for cut in (" Hauptbahnhof", " Hbf", " Fernbahnhof"):
+        name = name.replace(cut, "")
+    return name
+
+
+def route_groups(tables, origin, goal, group, band):
+    """Direct trains from origin to goal, combined by the way they run.
+
+    Train numbers do not matter here: all trains that run the same way
+    (see ``CORRIDOR_KM``) form one group. Only trains that leave
+    ``origin`` in the chosen time band count. Returns the trains (with a
+    column ``way``) and a list of groups, largest first. Each group has a
+    label, its trains, trip counts, mean delays and the steps from
+    origin to goal over the stops most of its trains make.
+    """
+    catalog, profile, stations = (tables["catalog"], tables["profile"],
+                                  tables["stations"])
+    trains = direct_trains(catalog, profile, origin, goal, group)
+    if trains.empty:
+        return trains, []
+    trains = trains[[in_band(t, band) for t in trains["ab"]]]
+    if trains.empty:
+        return trains, []
+    trains = trains.reset_index(drop=True)
+    coords = stations.set_index("st")
+    stops, lines = [], []
+    for r in trains.itertuples():
+        seq = (catalog[(catalog["train"] == r.train)
+                       & catalog["pos"].between(r.pos_a, r.pos_b)]
+               .sort_values("pos")["st"].tolist())
+        stops.append(seq)
+        lines.append(_plane(coords.loc[seq, "lat"], coords.loc[seq, "lon"]))
+    parent = list(range(len(trains)))
+
+    def root(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for i in range(len(trains)):
+        for j in range(i + 1, len(trains)):
+            if root(i) == root(j):
+                continue
+            if max(_off_line(lines[i], lines[j]),
+                   _off_line(lines[j], lines[i])) <= CORRIDOR_KM:
+                parent[root(j)] = root(i)
+    trains["way"] = [root(i) for i in range(len(trains))]
+    prof = profile[profile["grp"] == group].set_index(["train", "st"])
+    groups = []
+    for way, members in trains.groupby("way"):
+        idx = list(members.index)
+        groups.append(_way(members, [stops[i] for i in idx], prof,
+                           origin, goal))
+        groups[-1]["way"] = way
+    # Name each way by its biggest stations that the other ways skip.
+    size = coords["n_trips"]
+    for g in groups:
+        others = set().union(*[o["keys"] for o in groups if o is not g])
+        inner = [k for k in g["keys"][1:-1]]
+        own = [k for k in inner if k not in others] or inner
+        pick = sorted(own, key=lambda k: -size.get(k, 0))[:2]
+        pick = [k for k in inner if k in pick]
+        g["label"] = ("über " + " und ".join(short(k) for k in pick)
+                      if pick else "ohne Zwischenhalt")
+    labels = [g["label"] for g in groups]
+    for g in groups:
+        if labels.count(g["label"]) > 1:
+            g["label"] += f" ({g['first']} Uhr)"
+    groups.sort(key=lambda g: -g["n"])
+    order = {g["way"]: i for i, g in enumerate(groups)}
+    trains["way"] = trains["way"].map(order)
+    return trains, groups
+
+
+def _weighted(pairs):
+    """Mean of (value, weight) pairs, skipping missing values."""
+    pairs = [(v, w) for v, w in pairs if not pd.isna(v) and w > 0]
+    total = sum(w for _, w in pairs)
+    if total == 0:
+        return np.nan, 0
+    return sum(v * w for v, w in pairs) / total, int(total)
+
+
+def _way(members, stops, prof, origin, goal):
+    """One group of trains: key stops, mean delays and steps."""
+    weight = dict(zip(members["train"], members["n"]))
+    total = sum(weight.values())
+    share, place = {}, {}
+    for train, seq in zip(members["train"], stops):
+        for k, st_name in enumerate(seq):
+            share[st_name] = share.get(st_name, 0) + weight[train]
+            place.setdefault(st_name, []).append(k / max(len(seq) - 1, 1))
+    keys = [st_name for st_name in share
+            if share[st_name] >= KEY_SHARE * total
+            or st_name in (origin, goal)]
+    keys.sort(key=lambda k: (k != origin, k == goal, np.mean(place[k])))
+    served = {train: set(seq) for train, seq in zip(members["train"], stops)}
+
+    def get(train, st_name, column):
+        key = (train, st_name)
+        return prof.at[key, column] if key in prof.index else np.nan
+
+    def count(train, st_name):
+        key = (train, st_name)
+        return int(prof.at[key, "n"]) if key in prof.index else 0
+
+    trains = list(members["train"])
+    start, n0 = _weighted((get(t, origin, "dep_mean"), weight[t])
+                          for t in trains)
+    measured, _ = _weighted((get(t, goal, "arr_mean"), weight[t])
+                            for t in trains)
+    steps = [{"kind": "start", "label": f"mitgebracht ab {origin}",
+              "value": start, "n": n0, "von": None, "nach": origin}]
+    for a, b in zip(keys[:-1], keys[1:]):
+        value, n = _weighted(
+            (get(t, b, "arr_mean") - get(t, a, "dep_mean"),
+             min(count(t, a), count(t, b)))
+            for t in trains if a in served[t] and b in served[t])
+        steps.append({"kind": "run", "label": f"{a} → {b}", "value": value,
+                      "n": n, "von": a, "nach": b})
+        if b != goal:
+            value, n = _weighted(
+                (get(t, b, "dep_mean") - get(t, b, "arr_mean"), count(t, b))
+                for t in trains if b in served[t])
+            steps.append({"kind": "dwell", "label": f"Halt {b}",
+                          "value": value, "n": n, "von": None, "nach": b})
+    frame = pd.DataFrame(steps)
+    frame["value"] = frame["value"].fillna(0.0)
+    return {"keys": keys, "trains": trains, "n_trains": len(trains),
+            "n": int(total), "first": members["ab"].min(),
+            "last": members["ab"].max(), "dep_mean": start,
+            "arr_mean": measured, "added": measured - start,
+            "steps": frame, "measured": measured}
+
+
+def route_steps(catalog, profile, train, pos_a, pos_b, group):
+    """Step by step from origin to goal for one train.
+
+    First the delay it brings to the origin, then for every section the
+    delay added while running and for every stop in between the delay
+    added while standing. The steps add up to about the mean arrival
+    delay at the goal; not exactly, because a few trips miss single
+    values.
+    """
+    stops = catalog[(catalog["train"] == train)
+                    & catalog["pos"].between(pos_a, pos_b)]
+    prof = profile[(profile["train"] == train)
+                   & (profile["grp"] == group)].set_index("st")
+    names = list(stops["st"])
+    steps = [{"kind": "start", "label": f"mitgebracht ab {names[0]}",
+              "value": prof["dep_mean"].get(names[0], np.nan),
+              "n": prof["n"].get(names[0], 0), "von": None,
+              "nach": names[0]}]
+    for i in range(1, len(names)):
+        steps.append({"kind": "run",
+                      "label": f"{names[i - 1]} → {names[i]}",
+                      "value": prof["run_gain"].get(names[i], np.nan),
+                      "n": prof["n_run"].get(names[i], 0),
+                      "von": names[i - 1], "nach": names[i]})
+        if i < len(names) - 1:
+            steps.append({"kind": "dwell", "label": f"Halt {names[i]}",
+                          "value": prof["dwell_gain"].get(names[i], np.nan),
+                          "n": prof["n_dwell"].get(names[i], 0),
+                          "von": None, "nach": names[i]})
+    frame = pd.DataFrame(steps)
+    frame["value"] = frame["value"].fillna(0.0)
+    measured = prof["arr_mean"].get(names[-1], np.nan)
+    return frame, measured

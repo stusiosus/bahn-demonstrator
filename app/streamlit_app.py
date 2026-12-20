@@ -1,6 +1,6 @@
-"""Streamlit entry point: "Wann komme ich an?".
+"""Streamlit entry point: "Wo entsteht Verspätung im Fernverkehr?".
 
-Two pages: the demonstrator itself and a page that explains every number.
+Two pages: the map itself and a page that explains every number.
 The app only reads the small files written by ``src/build_data.py``.
 
 Usage:
@@ -10,10 +10,10 @@ Usage:
 import streamlit as st
 
 import page_method
-import page_trip
+import page_network
 from core import data_ready
 
-st.set_page_config(page_title="Wann komme ich an?", page_icon="🚆",
+st.set_page_config(page_title="Wo entsteht Verspätung?", page_icon="🚆",
                    layout="wide")
 
 if not data_ready():
@@ -22,10 +22,10 @@ if not data_ready():
              "`docker compose up` starten.")
     st.stop()
 
-trip = st.Page(page_trip.render, title="Meine Fahrt", icon="🚆",
-               url_path="fahrt", default=True)
+network = st.Page(page_network.render, title="Netzkarte", icon="🗺️",
+                  url_path="netz", default=True)
 method = st.Page(page_method.render, title="So rechnen wir", icon="📖",
                  url_path="methode")
-st.session_state["trip_page"] = trip
+st.session_state["network_page"] = network
 st.session_state["method_page"] = method
-st.navigation([trip, method]).run()
+st.navigation([network, method]).run()

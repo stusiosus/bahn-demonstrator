@@ -1,25 +1,36 @@
 """Precompute everything the demonstrator needs.
 
-Three whole months are used, one per role, so that no day ends up in more
-than one role:
+The demonstrator answers one question: where in the long-distance network
+does delay arise, and when? It does not predict anything. All numbers are
+averages over past trips.
 
-- learn month (default 2026-08): fit the quantile models,
-- calibration month (default 2026-09): shift the quantiles until they hold,
-- test month (default 2026-10): measure accuracy on unseen data.
-
-All three months together are the "earlier trips" shown in the profile.
+The central measure is the *gain* on a section: the arrival delay at a stop
+minus the departure delay at the previous stop of the same trip. It shows
+how much delay was added between two stops, independent of how much the
+train already brought along.
 
 Outputs in ``data/processed/app`` (small files, read by the app):
 
+- ``stations.parquet``: stations with coordinates and the mean dwell gain
+- ``sections.parquet``: per directed section, day group and time band the
+  mean gain and related numbers
+- ``weekly.parquet``: mean gain per directed section and calendar week
+- ``monthly.parquet``: mean gain per directed section and month
 - ``catalog.parquet``: typical stop list of each train with planned times
-- ``profile.parquet``: per train, stop and day group the delay statistics
-- ``weekly.parquet``: delay gain per section and calendar week (all trains)
+- ``profile.parquet``: per train, stop and day group the mean delays
 - ``daily.parquet``: number of recorded stops per day (data gaps)
-- ``model.joblib``: quantile models, encodings and calibration shifts
-- ``report.json``: data counts and test results for the method page
+- ``report.json``: data counts and worked examples for the method page
+
+Raw monthly files are large (about 360 MB each) because they hold every
+train in Germany. Right after download, each month is cut down to the
+long-distance trains and the columns used here and kept in ``data/fern``
+(about 6 MB per month). The raw file is then deleted unless ``--keep-raw``
+is given. The cut-down files are the saved state of the data: everything
+else can be rebuilt from them, even if the source disappears.
 
 Usage:
-    python src/build_data.py
+    python src/build_data.py                      # December 2025 to November 2026
+    python src/build_data.py --months 2026-08 2026-09
 """
 
 import argparse
@@ -30,48 +41,85 @@ import urllib.request
 from pathlib import Path
 
 import duckdb
-import joblib
-import numpy as np
 import pandas as pd
-import sklearn
-from sklearn.ensemble import HistGradientBoostingRegressor
 
 DATA_URL = ("https://huggingface.co/datasets/piebro/deutsche-bahn-data/"
             "resolve/main/monthly_processed_data/data-{month}.parquet")
+STATIONS_URL = "https://unpkg.com/db-stations@5.0.2/data.ndjson"
 TRAIN_TYPES = ("ICE", "IC", "EC", "ECE")
+# One full year, so that seasons are covered. The source has the whole
+# network from November 2025 on; December 2026 is not published yet.
+DEFAULT_MONTHS = ("2025-12", "2026-01", "2026-02", "2026-03", "2026-04",
+                  "2026-05", "2026-06", "2026-07", "2026-08", "2026-09",
+                  "2026-10", "2026-11")
+# Columns of the source that we use; the other ten are dropped.
+KEEP_COLUMNS = ("train_line_ride_id", "id", "time", "train_type",
+                "train_number", "train_line_station_num", "station_name",
+                "eva", "arrival_planned_time", "arrival_change_time",
+                "departure_planned_time", "departure_change_time",
+                "arrival_is_canceled", "departure_is_canceled")
 # Delays outside this range are treated as data errors (minutes).
 MIN_PLAUSIBLE_DELAY, MAX_PLAUSIBLE_DELAY = -60, 300
-# The estimate starts from a known current delay in this range (minutes).
-MIN_CURRENT_DELAY, MAX_CURRENT_DELAY = 0, 180
-MAX_STOPS_AHEAD = 20
-# HistGradientBoosting supports at most 255 categories per feature.
-MAX_STATIONS = 240
-QUANTILES = {"q10": 0.1, "q25": 0.25, "q50": 0.5, "q75": 0.75, "q90": 0.9}
-TRAIN_SAMPLE = 600_000
-# Prior weight (in hours of travel) that pulls a train's rate to the mean.
-RATE_PRIOR_HOURS = 10
-THRESHOLDS = (5, 10, 15, 30)
-DAY_GROUPS = {"alle": (1, 2, 3, 4, 5, 6, 7), "werktags": (1, 2, 3, 4, 5),
-              "wochenende": (6, 7)}
-DISTANCE_BINS = [0, 2, 5, 8, MAX_STOPS_AHEAD]
-DISTANCE_LABELS = ["1–2", "3–5", "6–8", "9+"]
+# Planned running time of a section must lie in this range (minutes).
+MIN_RUN, MAX_RUN = 1, 600
+DAY_GROUPS = {"werktags": (1, 2, 3, 4, 5), "wochenende": (6, 7)}
+# Time bands by planned departure hour at the first stop of the section.
+BANDS = {"morgens": (5, 9), "tagsueber": (9, 16), "abends": (16, 20),
+         "nachts": (20, 29)}
+EXAMPLE_SECTION = ("Frankfurt (Main) Hbf", "Mannheim Hbf")
 
 log = logging.getLogger(__name__)
 
 
 # Loading ------------------------------------------------------------------
 
-def download(month, raw_dir):
-    """Download one month unless it is already there."""
-    target = raw_dir / f"data-{month}.parquet"
+def download(url, target):
+    """Download a file unless it is already there."""
     if target.exists():
         log.info("Using cached %s", target)
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(".part")
-    log.info("Downloading %s", month)
-    urllib.request.urlretrieve(DATA_URL.format(month=month), part)
+    log.info("Downloading %s", url)
+    urllib.request.urlretrieve(url, part)
     part.rename(target)
+    return target
+
+
+def extract(month, raw_dir, fern_dir, keep_raw=False):
+    """Cut one month down to long-distance trains and used columns.
+
+    Returns the path of the small file. Also stores how many rows the
+    full month had, for the data report.
+    """
+    target = fern_dir / f"fern-{month}.parquet"
+    info = fern_dir / f"fern-{month}.json"
+    if target.exists() and info.exists():
+        return target
+    fern_dir.mkdir(parents=True, exist_ok=True)
+    raw = raw_dir / f"data-{month}.parquet"
+    fresh = not raw.exists()
+    download(DATA_URL.format(month=month), raw)
+    types = ", ".join(f"'{t}'" for t in TRAIN_TYPES)
+    cols = ", ".join(KEEP_COLUMNS)
+    con = duckdb.connect()
+    part = target.with_suffix(".part")
+    con.sql(f"""
+        copy (select {cols} from '{raw}' where train_type in ({types}))
+        to '{part}' (format parquet, compression zstd)
+    """)
+    rows_all = con.sql(f"select count(*) from '{raw}'").fetchall()[0][0]
+    rows_fern = con.sql(
+        f"select count(*) from read_parquet('{part}')").fetchall()[0][0]
+    part.rename(target)
+    info.write_text(json.dumps({"month": month, "rows_all": int(rows_all),
+                                "rows_fern": int(rows_fern),
+                                "source": DATA_URL.format(month=month)}),
+                    encoding="utf-8")
+    log.info("%s: %d of %d rows kept (%.1f MB)", month, rows_fern, rows_all,
+             target.stat().st_size / 1e6)
+    if fresh and not keep_raw:
+        raw.unlink()
     return target
 
 
@@ -84,7 +132,8 @@ def load_stops(con, files):
     """
     types = ", ".join(f"'{t}'" for t in TRAIN_TYPES)
     union = " union all ".join(
-        f"select * from '{path}' where train_type in ({types})"
+        f"select {', '.join(KEEP_COLUMNS)} from '{path}' "
+        f"where train_type in ({types})"
         for path in files)
     con.sql(f"""
         create or replace table raw as
@@ -95,6 +144,7 @@ def load_stops(con, files):
             train_type || ' ' || train_number as train,
             train_line_station_num as k,
             station_name as st,
+            eva,
             arrival_planned_time as ap,
             departure_planned_time as dp,
             date_diff('minute', arrival_planned_time, arrival_change_time)
@@ -114,7 +164,7 @@ def load_stops(con, files):
                 min(coalesce(dp, ap)) over (partition by trip) as trip_start
             from raw
         )
-        select trip, tt, train, k, st, ap, dp, arr_x, dep_x,
+        select trip, tt, train, k, st, eva, ap, dp, arr_x, dep_x,
             case when not arr_x and arr_raw between {MIN_PLAUSIBLE_DELAY}
                  and {MAX_PLAUSIBLE_DELAY} then arr_raw end as arr_d,
             case when not dep_x and dep_raw between {MIN_PLAUSIBLE_DELAY}
@@ -128,13 +178,33 @@ def load_stops(con, files):
     """)
 
 
+def band_case(column):
+    """SQL CASE that turns an hour into the name of its time band."""
+    parts = []
+    for name, (lo, hi) in BANDS.items():
+        if hi > 24:
+            parts.append(f"when {column} >= {lo} or {column} < {hi - 24} "
+                         f"then '{name}'")
+        else:
+            parts.append(f"when {column} >= {lo} and {column} < {hi} "
+                         f"then '{name}'")
+    return "case " + " ".join(parts) + " end"
+
+
+def group_case(column):
+    """SQL CASE that turns an ISO weekday into its day group."""
+    return (f"case when {column} in (6, 7) then 'wochenende' "
+            f"else 'werktags' end")
+
+
 # Data quality -------------------------------------------------------------
 
 def data_report(con, files, months):
     """Counts per month that the method page shows."""
     rows = []
     for month, path in zip(months, files):
-        all_rows = con.sql(f"select count(*) from '{path}'").fetchall()[0][0]
+        all_rows = json.loads(Path(path).with_suffix(".json")
+                              .read_text("utf-8"))["rows_all"]
         stats = con.sql(f"""
             with t as (
                 select trip, count(*) as n, max(k) - min(k) + 1 as span
@@ -173,7 +243,142 @@ def daily_counts(con, months):
     return daily
 
 
-# Profile ------------------------------------------------------------------
+# Stations -----------------------------------------------------------------
+
+def stations(con, stations_file):
+    """Every station with a long-distance stop, with coordinates.
+
+    Matching by EVA number first and by name second, like the DB station
+    list. Stations without coordinates are reported and left out of the
+    map, not out of the numbers.
+    """
+    rows = []
+    with open(stations_file, encoding="utf-8") as handle:
+        for line in handle:
+            item = json.loads(line)
+            loc = item.get("location") or {}
+            if loc.get("latitude") is None:
+                continue
+            rows.append({"eva_key": item["id"].lstrip("0"),
+                         "db_name": item["name"],
+                         "lat": loc["latitude"], "lon": loc["longitude"]})
+    ref = pd.DataFrame(rows)
+    ours = con.sql("""
+        select st, mode(eva) as eva, count(*) as n_stops,
+               count(distinct trip) as n_trips,
+               avg(dep_d - arr_d) as dwell_gain,
+               count(dep_d - arr_d) as n_dwell
+        from stops group by st
+    """).df()
+    ours["eva_key"] = ours["eva"].fillna("").str.lstrip("0")
+    merged = ours.merge(ref.drop(columns="db_name"), on="eva_key", how="left")
+    missing = merged["lat"].isna()
+    by_name = ref.drop_duplicates("db_name").set_index("db_name")
+    merged.loc[missing, "lat"] = merged.loc[missing, "st"].map(by_name["lat"])
+    merged.loc[missing, "lon"] = merged.loc[missing, "st"].map(by_name["lon"])
+    return merged.drop(columns=["eva_key"])
+
+
+# Sections -----------------------------------------------------------------
+
+def section_rows(con):
+    """One row per trip and section between two consecutive stops."""
+    con.sql(f"""
+        create or replace table seg as
+        with s as (
+            select trip, train, day, wd, st as nach, arr_d,
+                lag(st) over w as von,
+                lag(dep_d) over w as dep_von,
+                lag(dp) over w as dp_von,
+                ap
+            from stops
+            window w as (partition by trip order by k)
+        )
+        select trip, train, day, von, nach, dep_von, arr_d as arr_nach,
+            arr_d - dep_von as gain,
+            date_diff('minute', dp_von, ap) as plan_min,
+            strftime(dp_von, '%H:%M') as dep_time,
+            {group_case('wd')} as grp,
+            {band_case('hour(dp_von)')} as band
+        from s
+        where von is not null and von <> nach
+          and arr_d is not null and dep_von is not null
+          and date_diff('minute', dp_von, ap) between {MIN_RUN} and {MAX_RUN}
+    """)
+
+
+def sections(con):
+    """Mean gain per directed section, for every day group and time band.
+
+    ``grp`` and ``band`` are 'alle' where the rows are not split.
+    """
+    return con.sql("""
+        select von, nach,
+            coalesce(grp, 'alle') as grp, coalesce(band, 'alle') as band,
+            count(*) as n,
+            count(distinct day) as n_days,
+            avg(gain) as gain,
+            median(gain) as gain_median,
+            avg((gain >= 5)::int) as share_plus5,
+            avg((gain <= -2)::int) as share_minus2,
+            median(plan_min) as plan_min,
+            avg(dep_von) as dep_von,
+            avg(arr_nach) as arr_nach
+        from seg
+        group by grouping sets ((von, nach), (von, nach, grp),
+                                (von, nach, band), (von, nach, grp, band))
+    """).df()
+
+
+def weekly(con):
+    """Mean gain per directed section and calendar week, over all trains."""
+    return con.sql("""
+        select von, nach, date_trunc('week', day) as week,
+               count(*) as n, avg(gain) as gain
+        from seg group by 1, 2, 3
+    """).df()
+
+
+def monthly(con, months):
+    """Mean gain per directed section and month, over all trains.
+
+    Trips that started on the last evening before the first month (they
+    appear in its file because they run past midnight) are left out.
+    """
+    wanted = ", ".join(f"'{m}'" for m in months)
+    return con.sql(f"""
+        select von, nach, strftime(day, '%Y-%m') as month,
+               count(*) as n, avg(gain) as gain,
+               avg((gain >= 5)::int) as share_plus5
+        from seg where strftime(day, '%Y-%m') in ({wanted})
+        group by 1, 2, 3
+    """).df()
+
+
+def example_trip(con, von, nach):
+    """A real trip on the example section whose gain is close to the mean.
+
+    Used on the method page to show the calculation step by step.
+    """
+    row = con.sql(f"""
+        with m as (select avg(gain) as mean from seg
+                   where von = '{von}' and nach = '{nach}')
+        select s.train, s.day, s.dep_time, s.dep_von, s.arr_nach, s.gain,
+               s.plan_min
+        from seg s, m
+        where s.von = '{von}' and s.nach = '{nach}' and s.dep_von >= 8
+        order by abs(s.gain - round(m.mean)), s.day
+        limit 1
+    """).df()
+    if row.empty:
+        return None
+    item = row.iloc[0].to_dict()
+    item["day"] = str(item["day"])[:10]
+    return {k: (v.item() if hasattr(v, "item") else v)
+            for k, v in item.items()}
+
+
+# Trains -------------------------------------------------------------------
 
 def catalog(con):
     """Most common stop list per train with planned times of one example."""
@@ -198,264 +403,37 @@ def catalog(con):
                    partition by e.train order by t.k) - 1 as pos,
                t.st,
                strftime(t.ap, '%H:%M') as arr_time,
-               strftime(t.dp, '%H:%M') as dep_time,
-               date_diff('minute', min(coalesce(t.dp, t.ap))
-                         over (partition by e.train),
-                         coalesce(t.ap, t.dp)) as arr_min,
-               date_diff('minute', min(coalesce(t.dp, t.ap))
-                         over (partition by e.train),
-                         coalesce(t.dp, t.ap)) as dep_min
+               strftime(t.dp, '%H:%M') as dep_time
         from example e join stops t on t.trip = e.trip
         order by e.train, t.k
     """).df()
 
 
 def profile(con):
-    """Delay statistics per train, stop and day group.
+    """Mean delays per train, stop and day group.
 
-    ``delay`` at a stop is the arrival delay, at the first stop the
-    departure delay. ``run_gain`` is the delay added on the way to this
-    stop (arrival delay here minus departure delay at the previous stop),
-    ``dwell_gain`` the delay added while standing here.
+    ``run_gain`` is the delay added on the way to this stop, ``dwell_gain``
+    the delay added while standing here, ``dep_mean`` and ``arr_mean`` the
+    mean departure and arrival delay.
     """
-    frames = []
-    for group, days in DAY_GROUPS.items():
-        day_list = ", ".join(map(str, days))
-        frame = con.sql(f"""
-            with s as (
-                select *,
-                    coalesce(arr_d, case when ap is null then dep_d end)
-                        as delay,
-                    arr_d - lag(dep_d) over (partition by trip order by k)
-                        as run_gain,
-                    dep_d - arr_d as dwell_gain
-                from stops
-            )
-            select train, st,
-                count(distinct trip) as n_planned,
-                count(delay) as n,
-                avg((arr_x or (ap is null and dep_x))::int) as cancel_share,
-                quantile_cont(delay, 0.1) as p10,
-                quantile_cont(delay, 0.5) as p50,
-                quantile_cont(delay, 0.9) as p90,
-                avg((delay <= 5)::int) filter (where delay is not null)
-                    as punctual_share,
-                avg(run_gain) as run_gain,
-                count(run_gain) as n_run,
-                avg(dwell_gain) as dwell_gain
-            from s where wd in ({day_list})
-            group by 1, 2
-        """).df()
-        frame["group"] = group
-        frames.append(frame)
-    return pd.concat(frames, ignore_index=True)
-
-
-def weekly(con):
-    """Mean delay gain per section and calendar week, over all trains."""
-    return con.sql("""
-        with s as (
-            select st, day, lag(st) over w as von,
-                   arr_d - lag(dep_d) over w as gain
-            from stops window w as (partition by trip order by k)
-        )
-        select von, st as nach, date_trunc('week', day) as week,
-               count(gain) as n, avg(gain) as gain
-        from s where von is not null and gain is not null
-        group by 1, 2, 3
-    """).df()
-
-
-# Model --------------------------------------------------------------------
-
-def pairs(con, month):
-    """One example per pair of a stop and a later stop on the same trip."""
     return con.sql(f"""
-        select a.trip, a.tt, a.train, a.st as origin, b.st as dest,
-               a.dep_d, b.arr_d as target, b.k - a.k as n_stops,
-               date_diff('minute', a.dp, b.ap) as plan_min,
-               hour(a.dp) as hr, a.wd
-        from stops a
-        join stops b
-          on a.trip = b.trip and b.k > a.k and b.k <= a.k + {MAX_STOPS_AHEAD}
-        where a.month = '{month}'
-          and a.dep_d between {MIN_CURRENT_DELAY} and {MAX_CURRENT_DELAY}
-          and b.arr_d is not null and a.dp is not null and b.ap is not null
-    """).df()
-
-
-def train_rates(con, month):
-    """How much delay each train typically collects per hour of travel.
-
-    Per trip: arrival delay at the last stop minus departure delay at the
-    first, divided by the planned travel time. Summed over all trips of a
-    train in the learn month and pulled towards the overall mean, so that a
-    train with few trips does not get an extreme value.
-    """
-    per_trip = con.sql(f"""
         with s as (
-            select trip, train,
-                first(dep_d order by k) filter (where dep_d is not null)
-                    as d0,
-                last(arr_d order by k) filter (where arr_d is not null)
-                    as d1,
-                first(dp order by k) filter (where dep_d is not null) as t0,
-                last(ap order by k) filter (where arr_d is not null) as t1
-            from stops where month = '{month}' group by 1, 2
+            select *, {group_case('wd')} as grp,
+                arr_d - lag(dep_d) over (partition by trip order by k)
+                    as run_gain,
+                dep_d - arr_d as dwell_gain
+            from stops
         )
-        select train, d1 - d0 as gain,
-               date_diff('minute', t0, t1) / 60.0 as hours
-        from s where t1 > t0
+        select train, st, coalesce(grp, 'alle') as grp,
+            count(distinct trip) as n_planned,
+            count(coalesce(arr_d, dep_d)) as n,
+            avg((arr_x or (ap is null and dep_x))::int) as cancel_share,
+            avg(arr_d) as arr_mean, avg(dep_d) as dep_mean,
+            avg(run_gain) as run_gain, count(run_gain) as n_run,
+            avg(dwell_gain) as dwell_gain, count(dwell_gain) as n_dwell
+        from s
+        group by grouping sets ((train, st), (train, st, grp))
     """).df()
-    overall = per_trip["gain"].sum() / per_trip["hours"].sum()
-    sums = per_trip.groupby("train")[["gain", "hours"]].sum()
-    rate = ((sums["gain"] + RATE_PRIOR_HOURS * overall)
-            / (sums["hours"] + RATE_PRIOR_HOURS))
-    return rate.rename("rate"), float(overall)
-
-
-def encode(frame, categories, rates, overall_rate):
-    """Model input: categoricals for stations and train type, train rate."""
-    frame = frame.copy()
-    for column, values in categories.items():
-        known = frame[column].where(frame[column].isin(values), "Sonstige")
-        frame[column] = pd.Categorical(known, categories=values)
-    frame["rate"] = frame["train"].map(rates).fillna(overall_rate)
-    return frame
-
-
-def make_categories(train):
-    """Category lists from the learn month; rare stations become one group."""
-    categories = {"tt": sorted(train["tt"].unique()) + ["Sonstige"]}
-    for column in ("origin", "dest"):
-        top = train[column].value_counts().index[:MAX_STATIONS]
-        categories[column] = sorted(top) + ["Sonstige"]
-    return categories
-
-
-FEATURES = ["tt", "rate", "origin", "dest", "n_stops", "plan_min",
-            "dep_d", "hr", "wd"]
-
-
-def fit_models(train):
-    """One gradient boosting model per quantile."""
-    sample = train.sample(min(len(train), TRAIN_SAMPLE), random_state=0)
-    models = {}
-    for name, level in QUANTILES.items():
-        start = time.time()
-        model = HistGradientBoostingRegressor(
-            loss="quantile", quantile=level, max_iter=300,
-            categorical_features="from_dtype", random_state=0)
-        model.fit(sample[FEATURES], sample["target"])
-        models[name] = model
-        log.info("Fitted %s in %.0fs", name, time.time() - start)
-    return models
-
-
-def predict(models, frame, shifts=None):
-    """Five ordered quantiles per row, optionally calibrated."""
-    pred = np.column_stack([models[name].predict(frame[FEATURES])
-                            for name in QUANTILES])
-    if shifts is not None:
-        pred = pred + np.array([shifts[name] for name in QUANTILES])
-    pred.sort(axis=1)  # quantile models can cross; keep them ordered
-    return pred
-
-
-def calibration_shifts(pred, target):
-    """Shift per quantile so that it holds exactly in the calibration month.
-
-    For the 90 % quantile we want 90 % of the real values at or below it.
-    The shift is the 90 % quantile of (real value minus prediction).
-    """
-    return {name: float(np.quantile(target - pred[:, i], level))
-            for i, (name, level) in enumerate(QUANTILES.items())}
-
-
-def prob_at_most(pred, x):
-    """P(delay <= x) read off the five quantiles by linear interpolation.
-
-    Below the 10 % quantile we only know "under 10 %", above the 90 %
-    quantile only "over 90 %"; there we return 0.05 and 0.95.
-    """
-    levels = np.array(list(QUANTILES.values()))
-    out = np.empty(len(pred))
-    for i, row in enumerate(pred):
-        if x < row[0]:
-            out[i] = 0.05
-        elif x >= row[-1]:
-            out[i] = 0.95
-        else:
-            out[i] = np.interp(x, row, levels)
-    return out
-
-
-def pinball(target, pred):
-    """Mean quantile loss over the five quantiles."""
-    losses = []
-    for i, level in enumerate(QUANTILES.values()):
-        diff = target - pred[:, i]
-        losses.append(np.mean(np.maximum(level * diff, (level - 1) * diff)))
-    return float(np.mean(losses))
-
-
-def evaluate(models, shifts, test, learn):
-    """Compare model and two comparison rules on the test month."""
-    raw = predict(models, test)
-    cal = predict(models, test, shifts)
-    y = test["target"].to_numpy()
-    usual = (learn["target"] - learn["dep_d"]).groupby(
-        [learn["origin"], learn["dest"]], observed=True).median()
-    added = test.join(usual.rename("usual"), on=["origin", "dest"])["usual"]
-    rules = {
-        "Verspätung bleibt gleich": test["dep_d"].to_numpy(dtype=float),
-        "plus üblicher Zuwachs": (test["dep_d"] + added.fillna(
-            usual.median())).to_numpy(dtype=float),
-    }
-    mae = {name: float(np.mean(np.abs(y - p))) for name, p in rules.items()}
-    mae["Modell"] = float(np.mean(np.abs(y - cal[:, 2])))
-    inside = lambda p: float(np.mean((y >= p[:, 0]) & (y <= p[:, 4])))
-    hits = {name: float(np.mean(y <= cal[:, i]))
-            for i, name in enumerate(QUANTILES)}
-    hits_raw = {name: float(np.mean(y <= raw[:, i]))
-                for i, name in enumerate(QUANTILES)}
-    bucket = pd.cut(test["n_stops"], DISTANCE_BINS, labels=DISTANCE_LABELS)
-    detail = pd.DataFrame({
-        "Halte": bucket,
-        "Modell": np.abs(y - cal[:, 2]),
-        "Verspätung bleibt gleich":
-            np.abs(y - rules["Verspätung bleibt gleich"]),
-        "plus üblicher Zuwachs": np.abs(y - rules["plus üblicher Zuwachs"]),
-        "Breite": cal[:, 4] - cal[:, 0],
-        "Treffer": (y >= cal[:, 0]) & (y <= cal[:, 4]),
-    })
-    by_distance = detail.groupby("Halte", observed=True).agg(
-        n=("Modell", "size"), **{c: (c, "mean") for c in detail.columns
-                                 if c != "Halte"}).reset_index()
-    reliability = []
-    for x in THRESHOLDS:
-        prob = prob_at_most(cal, x)
-        real = y <= x
-        bins = pd.cut(prob, [0, 0.2, 0.4, 0.6, 0.8, 1.0],
-                      include_lowest=True)
-        table = pd.DataFrame({"bin": bins, "prob": prob, "real": real}) \
-            .groupby("bin", observed=True).agg(
-                n=("prob", "size"), predicted=("prob", "mean"),
-                observed=("real", "mean")).reset_index()
-        table["bin"] = table["bin"].astype(str)
-        reliability.append({"x": x, "predicted": float(prob.mean()),
-                            "observed": float(real.mean()),
-                            "bins": table.to_dict("records")})
-    return {
-        "n_pairs": int(len(test)), "n_trips": int(test["trip"].nunique()),
-        "mae": mae,
-        "pinball_raw": pinball(y, raw), "pinball": pinball(y, cal),
-        "coverage_raw": inside(raw), "coverage": inside(cal),
-        "width": float(np.mean(cal[:, 4] - cal[:, 0])),
-        "hits": hits, "hits_raw": hits_raw,
-        "by_distance": by_distance.to_dict("records"),
-        "reliability": reliability,
-    }
 
 
 # Main ---------------------------------------------------------------------
@@ -463,82 +441,86 @@ def evaluate(models, shifts, test, learn):
 def main():
     """Build all files for the app."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--learn-month", default="2026-08")
-    parser.add_argument("--calibration-month", default="2026-09")
-    parser.add_argument("--test-month", default="2026-10")
+    parser.add_argument("--months", nargs="+", default=list(DEFAULT_MONTHS))
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
     parser.add_argument("--out-dir", type=Path,
                         default=Path("data/processed/app"))
+    parser.add_argument("--fern-dir", type=Path, default=Path("data/fern"))
+    parser.add_argument("--keep-raw", action="store_true",
+                        help="keep the full monthly files after cutting")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    months = [args.learn_month, args.calibration_month, args.test_month]
+    months = sorted(args.months)
     out = args.out_dir
     report_file = out / "report.json"
     if report_file.exists() and not args.force:
         old = json.loads(report_file.read_text("utf-8"))
-        if (old.get("months") == months
-                and old.get("sklearn_version") == sklearn.__version__):
+        if old.get("months") == months and old.get("kind") == "netz":
             log.info("Outputs are up to date, nothing to do")
             return
     out.mkdir(parents=True, exist_ok=True)
+    for stale in ("model.joblib",):
+        (out / stale).unlink(missing_ok=True)
 
-    files = [download(m, args.raw_dir) for m in months]
+    files = [extract(m, args.raw_dir, args.fern_dir, args.keep_raw)
+             for m in months]
+    stations_file = download(STATIONS_URL, args.raw_dir / "db-stations.ndjson")
     con = duckdb.connect()
     start = time.time()
     load_stops(con, files)
-    log.info("Loaded stops in %.0fs", time.time() - start)
+    section_rows(con)
+    log.info("Loaded stops and sections in %.0fs", time.time() - start)
 
-    report = {"months": months, "train_types": list(TRAIN_TYPES),
-              "sklearn_version": sklearn.__version__,
+    report = {"kind": "netz", "months": months,
+              "train_types": list(TRAIN_TYPES),
+              "plausible": [MIN_PLAUSIBLE_DELAY, MAX_PLAUSIBLE_DELAY],
+              "run_range": [MIN_RUN, MAX_RUN],
+              "bands": {k: list(v) for k, v in BANDS.items()},
               "data": data_report(con, files, months)}
-    daily_counts(con, months).to_parquet(out / "daily.parquet")
+    daily = daily_counts(con, months)
+    daily.to_parquet(out / "daily.parquet")
+    report["n_days"] = int(len(daily))
+
+    st_table = stations(con, stations_file)
+    st_table.to_parquet(out / "stations.parquet")
+    report["stations"] = {
+        "all": int(len(st_table)),
+        "without_coords": sorted(st_table.loc[st_table["lat"].isna(),
+                                              "st"].tolist()),
+    }
+
+    sec = sections(con)
+    sec.to_parquet(out / "sections.parquet")
+    weekly(con).to_parquet(out / "weekly.parquet")
+    monthly(con, months).to_parquet(out / "monthly.parquet")
     cat = catalog(con)
     cat.to_parquet(out / "catalog.parquet")
     prof = profile(con)
     prof[prof["train"].isin(cat["train"])].to_parquet(out / "profile.parquet")
-    sections = set(zip(cat.groupby("train")["st"].shift(), cat["st"]))
-    week = weekly(con)
-    keep = [pair in sections for pair in zip(week["von"], week["nach"])]
-    week[keep].to_parquet(out / "weekly.parquet")
-    log.info("Wrote catalog (%d trains), profile and weekly files",
-             cat["train"].nunique())
 
-    learn, calib, test = (pairs(con, m) for m in months)
-    report["pairs"] = {m: int(len(p)) for m, p in zip(months, (learn, calib,
-                                                              test))}
-    log.info("Pairs: %s", report["pairs"])
-    rates, overall_rate = train_rates(con, args.learn_month)
-    categories = make_categories(learn)
-    learn, calib, test = (encode(p, categories, rates, overall_rate)
-                          for p in (learn, calib, test))
-    models = fit_models(learn)
-    shifts = calibration_shifts(predict(models, calib),
-                                calib["target"].to_numpy())
-    calib_pred = predict(models, calib)
-    y_cal = calib["target"].to_numpy()
-    report["calibration"] = {
-        "shifts": shifts,
-        "coverage_before": float(np.mean((y_cal >= calib_pred[:, 0])
-                                         & (y_cal <= calib_pred[:, 4]))),
+    counts = con.sql("""
+        with p as (
+            select st, lag(st) over (partition by trip order by k) as prev
+            from stops
+        )
+        select count(prev), (select count(*) from seg),
+               count(*) filter (where st = prev)
+        from p
+    """).fetchall()[0]
+    report["sections"] = {
+        "pairs_all": int(counts[0]), "pairs_used": int(counts[1]),
+        "same_name": int(counts[2]),
+        "directed": int(((sec["grp"] == "alle")
+                         & (sec["band"] == "alle")).sum()),
     }
-    report["test"] = evaluate(models, shifts, test, learn)
-    report["rates"] = {"overall": overall_rate,
-                       "prior_hours": RATE_PRIOR_HOURS,
-                       "p10": float(rates.quantile(0.1)),
-                       "p90": float(rates.quantile(0.9)),
-                       "n_trains": int(len(rates))}
-    report["features"] = FEATURES
-    report["train_sample"] = TRAIN_SAMPLE
-    joblib.dump({"models": models, "shifts": shifts,
-                 "categories": categories, "rates": rates,
-                 "overall_rate": overall_rate, "features": FEATURES},
-                out / "model.joblib", compress=3)
+    report["example_trip"] = example_trip(con, *EXAMPLE_SECTION)
+    report["example_section"] = list(EXAMPLE_SECTION)
+    report["n_trains"] = int(cat["train"].nunique())
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2,
                                       default=str), encoding="utf-8")
-    log.info("Done: MAE %s, coverage %.3f",
-             json.dumps(report["test"]["mae"], ensure_ascii=False),
-             report["test"]["coverage"])
+    log.info("Done in %.0fs: %d sections, %d trains", time.time() - start,
+             report["sections"]["directed"], report["n_trains"])
 
 
 if __name__ == "__main__":
