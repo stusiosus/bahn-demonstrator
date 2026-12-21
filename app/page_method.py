@@ -266,12 +266,15 @@ macht sichtbar, ob ein Abschnitt dauerhaft schwierig ist oder nur einige
 Monate lang – etwa während einer Baustelle – und ob es im Winter oder im
 Sommer schlechter läuft. Wer genauer hinsehen will, findet darunter den
 Verlauf Woche für Woche. In der Ansicht **„Monat für Monat“** läuft die
-ganze Karte als Film durch die zwölf Monate.
+ganze Karte als Film durch die zwölf Monate; ist eine Verbindung gewählt,
+nur die Strecke dieser Verbindung, mit allen Fernzügen auf ihren
+Abschnitten.
 
 **🚧 Hier könnte eine Baustelle sein.** Für jeden Abschnitt, der das ganze
 Jahr befahren wird, bestimmen wir einen *üblichen Monat*: den mittleren
 Wert (Median) der zwölf Monate. Ein einzelner schlechter Monat zieht ihn
-deshalb kaum nach oben. Ein Monat bekommt das Zeichen, wenn
+deshalb kaum nach oben. Ein Monat bekommt das Zeichen – auf der Karte zusätzlich einen
+gelb-schwarzen Rand um den Abschnitt –, wenn
 
 - mindestens **5 Minuten mehr** dazukamen als im üblichen Monat (bei
   mindestens 30 Fahrten), oder

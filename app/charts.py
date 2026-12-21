@@ -314,21 +314,35 @@ def monthly_chart(rows, months, labels, sites=None):
     return _layout(fig, 280)
 
 
-def network_animation(nets, stations, metric):
+def network_animation(nets, stations, metric, focus=None):
     """The network month by month, with play button and slider on top.
 
     ``nets`` is a list of (label, network, sites) per month: the network
     like ``core.undirected`` returns it, and the possible construction
-    sites of that month (columns lat, lon, hover). Every frame uses the
-    same traces: grey for few trips, one per colour, the hover points and
-    the construction signs.
+    sites of that month (columns lat, lon, hover and the line ends
+    lat_a … lon_b). Every frame uses the same traces: the striped band
+    under construction sites, grey for few trips, one per colour, the
+    hover points and the construction signs. ``focus`` (optional, stations with lat/lon)
+    zooms the map onto these stations and names them instead of the big
+    cities – used for one connection.
     """
+    width = 3 if focus is None else 6
+    band = 11 if focus is None else 18
     lo, hi = RANGES[metric]
     edges = np.linspace(lo, hi, N_COLOURS + 1)
     unit = "Min." if metric == "gain" else "Min. je Stunde"
 
     def traces(net, sites):
-        out = []
+        # Under the line of a possible construction site: a wide band
+        # striped yellow and black, like a barrier.
+        lat, lon = _line_coords(sites)
+        out = [go.Scattergeo(lat=lat, lon=lon, mode="lines",
+                             hoverinfo="skip",
+                             line={"color": "#222", "width": band}),
+               go.Scattergeo(lat=lat, lon=lon, mode="lines",
+                             hoverinfo="skip",
+                             line={"color": "#ffc400", "width": band,
+                                   "dash": "dash"})]
         sparse = net[net["n"] < MIN_TRIPS]
         lat, lon = _line_coords(sparse)
         out.append(go.Scattergeo(lat=lat, lon=lon, mode="lines",
@@ -342,7 +356,7 @@ def network_animation(nets, stations, metric):
             mid = (edges[b] + edges[b + 1]) / 2
             out.append(go.Scattergeo(
                 lat=lat, lon=lon, mode="lines", hoverinfo="skip",
-                line={"color": gain_colour(mid, metric), "width": 3}))
+                line={"color": gain_colour(mid, metric), "width": width}))
         out.append(go.Scattergeo(
             lat=(net["lat_a"] + net["lat_b"]) / 2,
             lon=(net["lon_a"] + net["lon_b"]) / 2,
@@ -359,13 +373,21 @@ def network_animation(nets, stations, metric):
 
     _, first, first_sites = nets[0]
     fig = go.Figure(data=traces(first, first_sites))
-    cities = stations[stations["st"].isin(CITIES)]
+    if focus is None:
+        names = stations[stations["st"].isin(CITIES)]
+        text, where = names["st"].map(CITIES), "top center"
+        ranges = _germany()
+    else:
+        names = focus
+        text = names["label"] if "label" in names else names["st"]
+        where = "top right"
+        ranges = _frame(focus["lat"], focus["lon"], aspect=MAP_ASPECT)
     fig.add_trace(go.Scattergeo(
-        lat=cities["lat"], lon=cities["lon"], mode="markers+text",
-        marker={"size": 4, "color": "#555"}, text=cities["st"].map(CITIES),
-        textposition="top center", textfont={"size": 12, "color": "#333"},
-        hoverinfo="skip"))
-    moving = list(range(N_COLOURS + 3))
+        lat=names["lat"], lon=names["lon"], mode="markers+text",
+        marker={"size": 4 if focus is None else 7, "color": "#555"},
+        text=text, textposition=where,
+        textfont={"size": 12, "color": "#333"}, hoverinfo="skip"))
+    moving = list(range(N_COLOURS + 5))
     fig.frames = [go.Frame(data=traces(net, sites), traces=moving, name=label)
                   for label, net, sites in nets]
     step = {"frame": {"duration": 1500, "redraw": True},
@@ -387,7 +409,7 @@ def network_animation(nets, stations, metric):
             "currentvalue": {"prefix": "Monat: ", "font": {"size": 18}},
             "steps": [{"label": label, "method": "animate",
                        "args": [[label], step]} for label, _, _ in nets]}])
-    _geo(fig, *_germany())
+    _geo(fig, *ranges)
     fig.update_layout(hoverlabel={"bgcolor": "white", "font_size": 13},
                       dragmode="pan")
     fig = _layout(fig, MAP_HEIGHT + 110)

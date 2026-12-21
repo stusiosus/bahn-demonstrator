@@ -166,7 +166,7 @@ def sites_for_map(flags, month, stations):
     """Construction signs of one month: one per section, both directions
     together, placed in the middle of the line."""
     rows = flags[flags["month"] == month].copy()
-    cols = ["lat", "lon", "hover"]
+    cols = ["lat", "lon", "hover", "lat_a", "lon_a", "lat_b", "lon_b"]
     if rows.empty:
         return pd.DataFrame(columns=cols)
     rows["a"] = rows[["von", "nach"]].min(axis=1)
@@ -175,13 +175,14 @@ def sites_for_map(flags, month, stations):
         site_text, axis=1)
     sites = rows.groupby(["a", "b"])["line"].agg("<br>".join).reset_index()
     coords = stations.set_index("st")[["lat", "lon"]]
-    sites["lat"] = (sites["a"].map(coords["lat"])
-                    + sites["b"].map(coords["lat"])) / 2
-    sites["lon"] = (sites["a"].map(coords["lon"])
-                    + sites["b"].map(coords["lon"])) / 2
+    for end in ("a", "b"):
+        sites[f"lat_{end}"] = sites[end].map(coords["lat"])
+        sites[f"lon_{end}"] = sites[end].map(coords["lon"])
+    sites["lat"] = (sites["lat_a"] + sites["lat_b"]) / 2
+    sites["lon"] = (sites["lon_a"] + sites["lon_b"]) / 2
     sites["hover"] = ("<b>Mögliche Baustelle</b><br>" + sites["line"]
                       + "<br><i>Ursache steht nicht in den Daten</i>")
-    return sites.dropna(subset=["lat", "lon"])[cols]
+    return sites.dropna(subset=["lat_a", "lat_b"])[cols]
 
 
 def sections_for(sections, group, band):
@@ -196,6 +197,10 @@ def undirected(rows, stations):
     Means are weighted by the number of trips; the numbers per direction
     stay available for the hover text.
     """
+    if rows.empty:  # e.g. a month without trips on a connection
+        return pd.DataFrame(columns=[
+            "a", "b", "n", "regular", "labels", "gain", "plan_min",
+            "per_hour", "lat_a", "lon_a", "lat_b", "lon_b"])
     rows = rows.copy()
     swap = rows["von"] > rows["nach"]
     rows["a"] = np.where(swap, rows["nach"], rows["von"])

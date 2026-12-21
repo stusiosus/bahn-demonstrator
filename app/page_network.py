@@ -57,18 +57,17 @@ def controls(catalog):
     with left:
         view = st.segmented_control(
             "Zeitraum", list(VIEWS), format_func=VIEWS.get, default=YEAR,
-            key="view", disabled=origin != WHOLE,
-            help="„Monat für Monat“ spielt das Netz als Film ab: So sieht "
-                 "man, wo es nur zeitweise schlecht lief, etwa während "
-                 "einer Baustelle.") or YEAR
+            key="view",
+            help="„Monat für Monat“ spielt das Netz – oder bei einer "
+                 "gewählten Verbindung deren Strecke – als Film ab: So "
+                 "sieht man, wo es nur zeitweise schlecht lief, etwa "
+                 "während einer Baustelle.") or YEAR
     with right:
         temporary = st.toggle("Auch zeitweise befahrene Abschnitte zeigen "
                               "(oft Umleitungen bei Baustellen)",
                               key="temporary")
     if origin == WHOLE:
         origin = goal = None
-    else:
-        view = YEAR
     return origin, goal, group, band, metric, temporary, view
 
 
@@ -358,11 +357,57 @@ def month_film(tables, metric, temporary, flags):
         f"„Abspielen“ zeigt die Monate nacheinander, am Regler lässt sich ein "
         f"Monat direkt wählen. Gezeigt werden alle Tage und Uhrzeiten des "
         f"Monats; die Auswahl „Tage“ und „Uhrzeit“ gilt hier nicht. Grau: "
-        f"unter {MIN_TRIPS} Fahrten in diesem Monat. {charts.SITE} = "
-        f"**hier könnte eine Baustelle sein**: In diesem Monat kamen mindestens "
+        f"unter {MIN_TRIPS} Fahrten in diesem Monat. {charts.SITE} und "
+        f"gelb-schwarzer Rand = **hier könnte eine Baustelle sein**: In diesem Monat kamen mindestens "
         f"{de(SITE_JUMP, 0)} Minuten mehr dazu als in einem üblichen Monat "
         f"des Abschnitts, oder es fuhr nicht einmal ein Viertel der üblichen "
         f"Züge. Ob es wirklich eine Baustelle war, steht nicht in den Daten.")
+
+
+def readable_names(points, first, last):
+    """Names for the stops on a zoomed map, without overlaps: start and
+    goal always, the others busiest first if there is room."""
+    order = sorted(points.itertuples(), key=lambda r: (
+        r.st not in (first, last), -r.n_trips))
+    kept, labels = [], {}
+    for r in order:
+        close = any(abs(r.lat - k.lat) < 0.18 and abs(r.lon - k.lon) < 0.9
+                    for k in kept)
+        labels[r.st] = "" if close else r.st
+        if not close:
+            kept.append(r)
+    return points["st"].map(labels)
+
+
+def way_film(tables, way, metric, flags):
+    """Connection mode, month by month: only the sections of the chosen
+    way, zoomed in, with play button and construction signs."""
+    runs = way["steps"][way["steps"]["kind"] == "run"][["von", "nach"]]
+    mine = flags.merge(runs, on=["von", "nach"])
+    nets = []
+    for month in tables["report"]["months"]:
+        rows = month_rows(tables, month).merge(runs, on=["von", "nach"])
+        nets.append((month_short(month), undirected(rows, tables["stations"]),
+                     sites_for_map(mine, month, tables["stations"])))
+    stops = pd.unique(pd.concat([runs["von"], runs["nach"]]))
+    focus = tables["stations"][tables["stations"]["st"].isin(stops)].copy()
+    focus["label"] = readable_names(focus, stops[0], stops[-1])
+    st.markdown(f"**Der Weg {way['label']} Monat für Monat**")
+    st.plotly_chart(charts.network_animation(nets, tables["stations"], metric,
+                                             focus=focus),
+                    width="stretch", config={"displayModeBar": False,
+                                             "scrollZoom": True})
+    st.plotly_chart(charts.gain_legend(metric), width="stretch",
+                    config={"displayModeBar": False, "staticPlot": True})
+    st.caption(
+        f"„Abspielen“ zeigt die Monate nacheinander, am Regler lässt sich ein "
+        f"Monat direkt wählen. Gezeigt sind die Abschnitte dieses Wegs mit "
+        f"allen Fernzügen, die dort fahren (nicht nur den Zügen dieses Wegs), "
+        f"an allen Tagen und zu jeder Uhrzeit; „Tage“ und „Uhrzeit“ gelten "
+        f"hier nicht. Grau: unter {MIN_TRIPS} Fahrten in dem Monat. "
+        f"{charts.SITE} und gelb-schwarzer Rand = **hier könnte eine "
+        f"Baustelle sein** (Regel wie bei "
+        f"der Netzkarte, Ursache steht nicht in den Daten).")
 
 
 def month_trend(flags):
@@ -411,6 +456,19 @@ def render():
         trains, ways, way, route = connection(origin, goal, tables, group,
                                               band, rows)
     flags = site_flags(tables)
+    if view == MONTHS and origin:
+        if way is None:
+            return
+        way_film(tables, way, metric, flags)
+        st.divider()
+        connection_side(trains, ways, way, group, band)
+        st.divider()
+        way_months(tables, way)
+        runs = way["steps"][way["steps"]["kind"] == "run"]
+        worst = runs.loc[runs["value"].idxmax()]
+        st.divider()
+        section_detail(tables, (worst["von"], worst["nach"]), metric, flags)
+        return
     if view == MONTHS:
         month_film(tables, metric, temporary, flags)
         st.divider()
