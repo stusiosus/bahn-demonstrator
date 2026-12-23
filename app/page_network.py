@@ -16,6 +16,31 @@ VIEWS = {YEAR: "Ganzes Jahr", MONTHS: "Monat für Monat"}
 
 WHOLE = "— ganzes Netz —"
 
+# Every map sits in a box as high as the browser window (minus the bar at
+# the top), so that the whole map - and in the month film the slider on
+# it - is on screen at once, whatever the screen size.
+MAP_CSS = """<style>
+div[class*="st-key-map_"] {
+    flex: 0 0 auto !important;
+    /* window height, but on narrow (phone) screens not much taller
+       than wide, so the map does not float in empty space */
+    height: max(360px, min(calc(100dvh - 4.5rem), 135vw)) !important;
+}
+div[class*="st-key-map_"] .stElementContainer,
+div[class*="st-key-map_"] [data-testid="stFullScreenFrame"],
+div[class*="st-key-map_"] [data-testid="stPlotlyChart"] {
+    height: 100% !important;
+}
+</style>"""
+MAP_CONFIG = {"displayModeBar": False, "scrollZoom": True}
+
+
+def show_map(fig, key):
+    """Draw a map figure in a box that fills the browser window."""
+    with st.container(key=f"map_{key}"):
+        st.plotly_chart(fig, width="stretch", height="stretch",
+                        config=MAP_CONFIG)
+
 
 def how(text):
     """Small 'Wie berechnet?' popover with a link to the method page."""
@@ -348,9 +373,8 @@ def month_film(tables, metric, temporary, flags):
             rows = rows[rows["regular"]]
         nets.append((month_short(month), undirected(rows, tables["stations"]),
                      sites_for_map(flags, month, tables["stations"])))
-    st.plotly_chart(charts.network_animation(nets, tables["stations"], metric),
-                    width="stretch", config={"displayModeBar": False,
-                                             "scrollZoom": True})
+    show_map(charts.network_animation(nets, tables["stations"], metric),
+             "film")
     st.plotly_chart(charts.gain_legend(metric), width="stretch",
                     config={"displayModeBar": False, "staticPlot": True})
     st.caption(
@@ -393,10 +417,8 @@ def way_film(tables, way, metric, flags):
     focus = tables["stations"][tables["stations"]["st"].isin(stops)].copy()
     focus["label"] = readable_names(focus, stops[0], stops[-1])
     st.markdown(f"**Der Weg {way['label']} Monat für Monat**")
-    st.plotly_chart(charts.network_animation(nets, tables["stations"], metric,
-                                             focus=focus),
-                    width="stretch", config={"displayModeBar": False,
-                                             "scrollZoom": True})
+    show_map(charts.network_animation(nets, tables["stations"], metric,
+                                      focus=focus), "way_film")
     st.plotly_chart(charts.gain_legend(metric), width="stretch",
                     config={"displayModeBar": False, "staticPlot": True})
     st.caption(
@@ -438,6 +460,7 @@ def render():
     """Draw the page."""
     tables = load_tables()
     report = tables["report"]
+    st.html(MAP_CSS)
     st.title("Wo entsteht Verspätung im Fernverkehr?")
     st.markdown(
         f"Jede Linie ist ein Abschnitt zwischen zwei Halten. Die Farbe zeigt, "
@@ -476,11 +499,8 @@ def render():
         st.divider()
         section_detail(tables, default_section, metric, flags)
         return
-    st.plotly_chart(
-        charts.network_map(net, tables["stations"], metric, route,
-                           faded=route is not None),
-        width="stretch", config={"displayModeBar": False,
-                                 "scrollZoom": True})
+    show_map(charts.network_map(net, tables["stations"], metric, route,
+                                faded=route is not None), "year")
     st.plotly_chart(charts.gain_legend(metric if route is None
                                        else "gain"),
                     width="stretch",

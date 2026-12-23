@@ -42,8 +42,13 @@ def gain_colour(value, metric="gain"):
 
 
 def _layout(fig, height):
-    fig.update_layout(height=height, margin={"l": 10, "r": 10, "t": 10,
-                                             "b": 10},
+    """Common look. ``height=None`` lets the figure fill its box on the
+    page (used for the maps, which fill the browser window)."""
+    if height is None:
+        fig.update_layout(autosize=True)
+    else:
+        fig.update_layout(height=height)
+    fig.update_layout(margin={"l": 10, "r": 10, "t": 10, "b": 10},
                       font=FONT, plot_bgcolor="white",
                       paper_bgcolor="rgba(0,0,0,0)", showlegend=False)
     return fig
@@ -58,11 +63,15 @@ def _line_coords(rows):
     return lat, lon
 
 
-MAP_HEIGHT = 820
+# The maps fill the browser window (see page_network.MAP_CSS); their
+# height is set by the page, not here.
 # Width / height of the map area when it spans the whole page. A bit
 # narrower than most screens, so the map is always as tall as it can be;
 # the extra width shows the neighbouring countries.
 MAP_ASPECT = 1.15
+# Height in pixels of the strip at the bottom of the month film that holds
+# the play button and the month slider, lying on the map.
+CONTROLS = 100
 
 
 def _germany():
@@ -162,7 +171,7 @@ def network_map(net, stations, metric, route=None, faded=False):
     _geo(fig, lat_range, lon_range)
     fig.update_layout(hoverlabel={"bgcolor": "white", "font_size": 13},
                       dragmode="pan")
-    return _layout(fig, MAP_HEIGHT)
+    return _layout(fig, None)
 
 
 def _geo(fig, lat_range, lon_range):
@@ -392,11 +401,23 @@ def network_animation(nets, stations, metric, focus=None):
                   for label, net, sites in nets]
     step = {"frame": {"duration": 1500, "redraw": True},
             "transition": {"duration": 0}, "mode": "immediate"}
+    # The controls lie on the map, on a pale strip at the bottom. The map
+    # reaches a bit further south than needed, so that the strip covers
+    # only that extra part and no line.
+    lat_range, lon_range = ranges
+    lat_range = [lat_range[0] - 0.15 * (lat_range[1] - lat_range[0]),
+                 lat_range[1]]
     fig.update_layout(
+        shapes=[{"type": "rect", "xref": "paper", "yref": "paper",
+                 "x0": 0, "x1": 1, "ysizemode": "pixel", "yanchor": 0,
+                 "y0": 0, "y1": CONTROLS, "layer": "above",
+                 "fillcolor": "rgba(255,255,255,0.85)",
+                 "line": {"width": 0}}],
         updatemenus=[{
-            "type": "buttons", "direction": "left", "x": 0.0, "y": 1.0,
-            "xanchor": "left", "yanchor": "bottom", "pad": {"b": 18},
-            "font": {"size": 15},
+            "type": "buttons", "direction": "left", "x": 0.0, "y": 0.0,
+            "xanchor": "left", "yanchor": "bottom",
+            "pad": {"b": CONTROLS - 42, "l": 8}, "font": {"size": 15},
+            "bgcolor": "white",
             "buttons": [
                 {"label": "▶ Abspielen", "method": "animate",
                  "args": [None, {**step, "fromcurrent": True}]},
@@ -404,17 +425,16 @@ def network_animation(nets, stations, metric, focus=None):
                  "args": [[None], {**step, "frame": {"duration": 0,
                                                      "redraw": False}}]}]}],
         sliders=[{
-            "active": 0, "x": 0.24, "len": 0.72, "y": 1.0,
-            "yanchor": "bottom", "pad": {"t": 0, "b": 10},
-            "currentvalue": {"prefix": "Monat: ", "font": {"size": 18}},
+            "active": 0, "x": 0.0, "len": 1.0, "y": 0.0,
+            "yanchor": "bottom", "pad": {"t": 0, "b": 4, "l": 12, "r": 12},
+            "currentvalue": {"xanchor": "right",
+                             "font": {"size": 18, "color": "#222"}},
             "steps": [{"label": label, "method": "animate",
                        "args": [[label], step]} for label, _, _ in nets]}])
-    _geo(fig, *ranges)
+    _geo(fig, lat_range, lon_range)
     fig.update_layout(hoverlabel={"bgcolor": "white", "font_size": 13},
                       dragmode="pan")
-    fig = _layout(fig, MAP_HEIGHT + 110)
-    fig.update_layout(margin={"t": 110})
-    return fig
+    return _layout(fig, None)
 
 
 def weekly_chart(rows):
