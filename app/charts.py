@@ -287,6 +287,55 @@ def band_chart(rows, metric):
     return fig
 
 
+def gain_histogram(gains):
+    """How often how many minutes were added: one bar per step.
+
+    ``gains`` has the columns gain (whole minutes) and n (trips). The
+    outermost bars collect the few trips beyond them, so that single
+    extreme trips do not squeeze the picture.
+    """
+    values = np.repeat(gains["gain"].to_numpy(), gains["n"].to_numpy())
+    low, high = np.percentile(values, [1, 98])
+    step = next((s for s in (1, 2, 5, 10) if (high - low) / s <= 32), 20)
+    first = int(np.floor(min(low, 0) / step)) * step
+    last = int(np.ceil((max(high, 5) + 1) / step)) * step
+    starts = np.arange(first, last, step)
+    place = np.clip((values - first) // step, 0, len(starts) - 1)
+    count = np.bincount(place.astype(int), minlength=len(starts))
+    share = count / len(values)
+
+    def name(i, start):
+        end = start + step - 1
+        if i == 0:
+            return f"{signed(end, 0)} Min. oder weniger"
+        if i == len(starts) - 1:
+            return f"{signed(start, 0)} Min. oder mehr"
+        if step == 1:
+            return f"{signed(start, 0)} Min."
+        return f"{signed(start, 0)} bis {signed(end, 0)} Min."
+
+    fig = go.Figure(go.Bar(
+        x=starts + (step - 1) / 2, y=100 * share, width=step * 0.92,
+        marker_color=[gain_colour(v) for v in starts + (step - 1) / 2],
+        customdata=[[name(i, v), de(n, 0), de(100 * p)] for i, (v, n, p)
+                    in enumerate(zip(starts, count, share))],
+        hovertemplate="%{customdata[0]}: %{customdata[1]} Fahrten "
+                      "(%{customdata[2]} %)<extra></extra>"))
+    marks = sorted([(float(np.median(values)), "Median"),
+                    (float(values.mean()), "Durchschnitt")])
+    for (value, text), side in zip(marks, ("top left", "top right")):
+        fig.add_vline(x=min(value, last - 0.5), line_dash="dot",
+                      line_color="#555", annotation_text=text,
+                      annotation_position=side)
+    # Room above the tallest bar for the two labels.
+    fig.update_yaxes(title="Anteil der Fahrten in %", gridcolor="#eee",
+                     range=[0, 118 * share.max()])
+    fig.update_xaxes(title="dazugekommene Minuten")
+    fig = _layout(fig, 320)
+    fig.update_layout(margin={"t": 30})
+    return fig
+
+
 SITE = "🚧"
 
 
@@ -308,7 +357,7 @@ def monthly_chart(rows, months, labels, sites=None):
         hovertemplate="%{x}: %{y:+.1f} Min. (%{customdata} Fahrten)"
                       "<extra></extra>"))
     fig.add_hline(y=mean, line_dash="dot", line_color="#999",
-                  annotation_text="Jahresschnitt",
+                  annotation_text="Durchschnitt",
                   annotation_position="top left")
     if sites:
         top = np.nanmax(np.append(rows["gain"].to_numpy(dtype=float), 0))

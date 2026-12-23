@@ -261,12 +261,26 @@ die ganze Fahrt begann. Daraus bilden wir Gruppen: {labels}; dazu
 Montag–Freitag und Samstag/Sonntag. Für jede Gruppe rechnen wir den Zuwachs
 genauso wie oben, nur über weniger Fahrten.{example}
 
+Der **Zeitraum** ist auf den Tag genau frei wählbar. Eine Fahrt gehört zu
+dem Tag, an dem sie begonnen hat. Für jeden Zeitraum rechnen wir alle Werte
+aus den einzelnen Fahrten neu, mit denselben Formeln wie für das ganze Jahr.
+Je kürzer der Zeitraum, desto weniger Fahrten: Unter 30 zeigen wir einen
+Abschnitt grau. „Regelmäßig befahren“ heißt, dass an mindestens der Hälfte
+der Tage des gewählten Zeitraums Züge fuhren.
+
+Das **Histogramm** zeigt, was ein Durchschnitt verdeckt: bei wie vielen
+Fahrten wie viele Minuten dazukamen. Kommt bei fast jeder Fahrt etwas dazu,
+liegt der Berg der Balken rechts von null. Sind es wenige sehr schlechte
+Fahrten, liegt der Berg bei null, und rechts steht ein langer Ausläufer.
+Dann ist der Durchschnitt deutlich höher als der Median, also der Wert der
+mittleren Fahrt. Die Balken ganz außen sammeln alle noch extremeren Fahrten.
+
 Der **Monatsverlauf** zeigt den Zuwachs je Monat, über ein ganzes Jahr. Er
 macht sichtbar, ob ein Abschnitt dauerhaft schwierig ist oder nur einige
 Monate lang – etwa während einer Baustelle – und ob es im Winter oder im
 Sommer schlechter läuft. Wer genauer hinsehen will, findet darunter den
 Verlauf Woche für Woche. In der Ansicht **„Monat für Monat“** läuft die
-ganze Karte als Film durch die zwölf Monate; ist eine Verbindung gewählt,
+ganze Karte als Film durch die Monate des Zeitraums; ist eine Verbindung gewählt,
 nur die Strecke dieser Verbindung, mit allen Fernzügen auf ihren
 Abschnitten.
 
@@ -306,8 +320,8 @@ Zug trägt, ist dabei egal: Züge, die **denselben Weg** fahren, fassen wir
 zusammen. Derselbe Weg heißt, jeder Halt des einen Zuges liegt höchstens
 10 km neben der Strecke des anderen und umgekehrt. Ob ein ICE in Siegburg
 hält oder nicht, ändert den Weg also nicht; ob er über Würzburg oder über
-Stuttgart fährt, schon. Von Düsseldorf nach München werden so aus 22 Zügen
-zwei Wege.
+Stuttgart fährt, schon. Von Düsseldorf nach München werden so aus 32 Zügen
+vier Wege.
 
 Für jeden Weg zeigen wir:
 

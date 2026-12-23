@@ -6,13 +6,14 @@ import streamlit as st
 
 import charts
 from core import (BANDS, GROUPS, METRICS, MIN_TRIPS, de, destinations,
-                  load_tables, month_rows, month_short, percent, period,
-                  ranking, route_groups, sections_for, short, signed,
+                  film_months, load_tables, month_labels, month_rows,
+                  month_short, percent, period, period_tables, ranking,
+                  route_groups, section_gains, sections_for, short, signed,
                   site_flags, site_text, sites_for_map, stations_served,
-                  undirected, SITE_JUMP)
+                  undirected, way_gains, SITE_JUMP)
 
-YEAR, MONTHS = "year", "months"
-VIEWS = {YEAR: "Ganzes Jahr", MONTHS: "Monat für Monat"}
+TOTAL, MONTHS = "total", "months"
+VIEWS = {TOTAL: "Alles zusammen", MONTHS: "Monat für Monat"}
 
 WHOLE = "— ganzes Netz —"
 
@@ -51,7 +52,46 @@ def how(text):
                      icon=":material/menu_book:")
 
 
-def controls(catalog):
+def whole_period(first, last):
+    """Button: back to all days of the data."""
+    st.session_state["start"], st.session_state["end"] = first, last
+
+
+def period_picker(first, last):
+    """Any first and last day; stops the page if they are swapped."""
+    col1, col2, col3 = st.columns([2, 2, 2], vertical_alignment="bottom")
+    st.session_state.setdefault("start", first)
+    st.session_state.setdefault("end", last)
+    with col1:
+        start = st.date_input("Zeitraum ab", min_value=first, max_value=last,
+                              format="DD.MM.YYYY", key="start",
+                              help="Jeder Tag ist wählbar. Es zählen alle "
+                                   "Fahrten, die im Zeitraum begonnen haben.")
+    with col2:
+        end = st.date_input("bis", min_value=first, max_value=last,
+                            format="DD.MM.YYYY", key="end")
+    with col3:
+        st.button("Ganzes Jahr", on_click=whole_period, args=(first, last),
+                  disabled=(start, end) == (first, last))
+    if start is None or end is None:
+        st.info("Bitte beide Tage wählen.")
+        st.stop()
+    if start > end:
+        st.warning("Der Zeitraum endet vor seinem Anfang. Bitte ein "
+                   "späteres Enddatum wählen.")
+        st.stop()
+    return start, end
+
+
+def span(days):
+    """'15.06.2026 bis 31.08.2026', or a single day."""
+    start, end = days
+    if start == end:
+        return f"{start:%d.%m.%Y}"
+    return f"{start:%d.%m.%Y} bis {end:%d.%m.%Y}"
+
+
+def controls(catalog, first, last):
     """Origin, goal and the filters."""
     col1, col2, col3, col4, col5 = st.columns([3, 3, 2, 3, 3])
     with col1:
@@ -78,22 +118,25 @@ def controls(catalog):
                           help="„Je Stunde Fahrt“ gleicht aus, dass auf "
                                "langen Abschnitten ohne Halt mehr Zeit "
                                "ist, Verspätung zu sammeln.")
-    left, right = st.columns([2, 3])
+    dates, left, right = st.columns([5, 4, 3], vertical_alignment="bottom")
+    with dates:
+        start, end = period_picker(first, last)
     with left:
         view = st.segmented_control(
-            "Zeitraum", list(VIEWS), format_func=VIEWS.get, default=YEAR,
+            "Karte zeigt", list(VIEWS), format_func=VIEWS.get, default=TOTAL,
             key="view",
-            help="„Monat für Monat“ spielt das Netz – oder bei einer "
-                 "gewählten Verbindung deren Strecke – als Film ab: So "
+            help="„Monat für Monat“ spielt den Zeitraum als Film ab: das "
+                 "Netz oder bei einer gewählten Verbindung deren Strecke. So "
                  "sieht man, wo es nur zeitweise schlecht lief, etwa "
-                 "während einer Baustelle.") or YEAR
+                 "während einer Baustelle.") or TOTAL
     with right:
-        temporary = st.toggle("Auch zeitweise befahrene Abschnitte zeigen "
-                              "(oft Umleitungen bei Baustellen)",
-                              key="temporary")
+        temporary = st.toggle("Auch Umleitungen zeigen", key="temporary",
+                              help="Zeigt auch Abschnitte, die nur "
+                                   "zeitweise befahren wurden – oft "
+                                   "Umleitungen bei Baustellen.")
     if origin == WHOLE:
         origin = goal = None
-    return origin, goal, group, band, metric, temporary, view
+    return origin, goal, group, band, metric, temporary, view, start, end
 
 
 def ranking_table(rows, metric):
@@ -125,6 +168,11 @@ def network_side(rows, metric, report, temporary):
     label = METRICS[metric]
     st.markdown(f"**Hier kommt am meisten Verspätung dazu** ({label})")
     top = ranking(rows, metric, regular=True)
+    if top.empty:
+        st.info(f"In dieser Auswahl hat kein Abschnitt {MIN_TRIPS} Fahrten "
+                f"oder mehr. Ein Durchschnitt wäre Zufall – wählen Sie einen "
+                f"längeren Zeitraum oder weniger Filter.")
+        return
     ranking_table(top, metric)
     first = top.iloc[0]
     days = report["n_days"]
@@ -173,7 +221,7 @@ def connection(origin, goal, tables, group, band, net_rows):
     if not ways:
         when = "" if band == "alle" else f" mit Abfahrt {BANDS[band]}"
         st.info(f"Für diese Verbindung gibt es keinen Fernzug ohne Umstieg"
-                f"{when} mit erfassten Fahrten.")
+                f"{when} mit erfassten Fahrten ({span(tables['days'])}).")
         return None, None, None, None
     labels = {i: f"{w['label']} · {trains_word(w['n_trains'])} · ab "
                  f"{w['first']}" + (f"–{w['last']}"
@@ -185,7 +233,8 @@ def connection(origin, goal, tables, group, band, net_rows):
              f"1 Weg ohne Umstieg ({trains_word(len(trains))}) – er wird auf "
              f"der Karte gezeigt")
     pick = st.selectbox(title, list(labels), format_func=labels.get,
-                        key=f"way_{origin}_{goal}_{group}_{band}")
+                        key=f"way_{origin}_{goal}_{group}_{band}_"
+                            f"{tables['days']}")
     way = ways[pick]
     steps = way["steps"]
     coords = tables["stations"].set_index("st")
@@ -210,7 +259,7 @@ def connection(origin, goal, tables, group, band, net_rows):
     return trains, ways, way, route
 
 
-def connection_side(trains, ways, way, group, band):
+def connection_side(trains, ways, way, group, band, days):
     """Right column in connection mode: one sentence and all ways."""
     steps = way["steps"]
     origin = steps["nach"].iloc[0]
@@ -238,7 +287,7 @@ def connection_side(trains, ways, way, group, band):
                     if worst["n"] < MIN_TRIPS else "") + ").")
     st.markdown(text)
     st.caption(f"Grundlage: {de(way['n'], 0)} Fahrten "
-               f"({GROUPS[group]}, Abfahrt {BANDS[band]}). Welche Nummer ein "
+               f"({span(days)}, {GROUPS[group]}, Abfahrt {BANDS[band]}). Welche Nummer ein "
                f"Zug trägt, spielt keine Rolle: Zusammengefasst sind alle "
                f"Züge, die diesen Weg fahren.")
     if len(ways) > 1:
@@ -299,6 +348,48 @@ Wert fehlt.
 """)
 
 
+def histogram(gains, title, where, note=""):
+    """How the added minutes are spread over the single trips."""
+    n = int(gains["n"].sum())
+    st.markdown(f"**{title}**")
+    if n < MIN_TRIPS:
+        st.info(f"Zu wenige Fahrten in dieser Auswahl ({n}), um eine "
+                f"Verteilung zu zeigen. Nötig sind {MIN_TRIPS}.")
+        return
+    st.plotly_chart(charts.gain_histogram(gains), width="stretch",
+                    config={"displayModeBar": False})
+
+    def share(rows):
+        return percent(rows["n"].sum() / n)
+
+    gain = gains["gain"]
+    mean = (gain * gains["n"]).sum() / n
+    median = np.median(np.repeat(gain, gains["n"]))
+    st.caption(
+        f"{de(n, 0)} Fahrten {where}. Bei {share(gains[gain <= 0])} kam "
+        f"nichts dazu oder es wurde aufgeholt, bei {share(gains[gain >= 5])} "
+        f"kamen 5 Minuten oder mehr dazu, bei {share(gains[gain >= 15])} "
+        f"mindestens 15. Durchschnitt {signed(mean)}, Median "
+        f"{signed(median)} Minuten: Liegt der Durchschnitt deutlich über "
+        f"dem Median, ziehen wenige sehr schlechte Fahrten ihn hoch. Die "
+        f"Balken ganz außen enthalten auch alles darüber hinaus.{note}")
+
+
+def way_histogram(tables, way, group, band):
+    """Connection mode: the spread from origin to goal."""
+    steps = way["steps"]
+    origin, goal = steps["nach"].iloc[0], steps["nach"].iloc[-1]
+    gains = way_gains(tuple(way["trains"]), origin, goal, *tables["days"],
+                      group)
+    histogram(gains, f"Wie oft kommt zwischen {short(origin)} und "
+                     f"{short(goal)} wie viel dazu?",
+              f"auf dem Weg {way['label']} ({span(tables['days'])}, "
+              f"{GROUPS[group]}, {BANDS[band]})",
+              " Gezählt sind nur Fahrten, die an beiden Bahnhöfen gemessen "
+              "wurden; der Durchschnitt kann deshalb leicht von den Werten "
+              "oben abweichen.")
+
+
 def way_months(tables, way):
     """Below the waterfall: the way's sections month by month."""
     runs = way["steps"][way["steps"]["kind"] == "run"][["von", "nach"]]
@@ -306,11 +397,14 @@ def way_months(tables, way):
     if mo.empty:
         return
     months = tables["report"]["months"]
+    if len(months) < 2:
+        return
     per = mo.groupby("month").agg(gain=("gain", "sum"), n=("n", "min"))
     per = per.reset_index()
-    st.markdown(f"**Der Weg {way['label']} über das Jahr**")
+    st.markdown(f"**Der Weg {way['label']} im Lauf der Monate**")
     st.plotly_chart(charts.monthly_chart(per, months,
-                                         [month_short(m) for m in months]),
+                                         month_labels(months,
+                                                      *tables["days"])),
                     width="stretch", config={"displayModeBar": False})
     st.caption("Summe der Minuten, die auf den Abschnitten dieses Wegs "
                "dazukamen, je Monat. Gezählt sind hier alle Fernzüge auf "
@@ -320,18 +414,26 @@ def way_months(tables, way):
                "schlecht lief.")
 
 
-def section_detail(tables, default, metric, flags):
+def section_detail(tables, default, metric, flags, group, band):
     """Bottom: one section by time of day, weekday/weekend and week."""
     sec = tables["sections"]
     whole = sec[(sec["grp"] == "alle") & (sec["band"] == "alle")
                 & (sec["n"] >= MIN_TRIPS)].sort_values(["von", "nach"])
-    keys = list(zip(whole["von"], whole["nach"]))
-    index = keys.index(default) if default in keys else 0
-    st.markdown("**Wann kommt auf einem Abschnitt Verspätung dazu?**")
-    pick = st.selectbox("Abschnitt", range(len(keys)), index=index,
-                        format_func=lambda i: " → ".join(keys[i]),
+    keys = {f"{v} → {n}": (v, n) for v, n in zip(whole["von"],
+                                                 whole["nach"])}
+    if not keys:
+        return
+    st.markdown("**Ein Abschnitt genauer: Wie oft und wann kommt "
+                "Verspätung dazu?**")
+    wanted = " → ".join(default) if default else ""
+    names = list(keys)
+    pick = st.selectbox("Abschnitt", names,
+                        index=names.index(wanted) if wanted in keys else 0,
                         key=f"section_{default}")
     von, nach = keys[pick]
+    histogram(section_gains(von, nach, *tables["days"], group, band),
+              "Wie oft kommt wie viel dazu?",
+              f"({span(tables['days'])}, {GROUPS[group]}, {BANDS[band]})")
     rows = sec[(sec["von"] == von) & (sec["nach"] == nach)]
     left, right = st.columns(2, gap="large")
     with left:
@@ -346,7 +448,8 @@ def section_detail(tables, default, metric, flags):
         mine = flags[(flags["von"] == von) & (flags["nach"] == nach)]
         sites = {r["month"]: site_text(r) for _, r in mine.iterrows()}
         st.plotly_chart(charts.monthly_chart(mo, months,
-                                             [month_short(m) for m in months],
+                                             month_labels(months,
+                                                          *tables["days"]),
                                              sites),
                         width="stretch", config={"displayModeBar": False})
     with st.expander("Feiner: Woche für Woche"):
@@ -363,15 +466,16 @@ def section_detail(tables, default, metric, flags):
         f"Baustelle sein – die Ursache steht nicht in den Daten.")
 
 
-def month_film(tables, metric, temporary, flags):
+def month_film(tables, metric, temporary, flags, group, band):
     """The network as a film over the months, with play button."""
     months = tables["report"]["months"]
+    monthly = film_months(*tables["days"], group, band)
     nets = []
-    for month in months:
-        rows = month_rows(tables, month)
+    for month, label in zip(months, month_labels(months, *tables["days"])):
+        rows = month_rows(tables, monthly, month)
         if not temporary:
             rows = rows[rows["regular"]]
-        nets.append((month_short(month), undirected(rows, tables["stations"]),
+        nets.append((label, undirected(rows, tables["stations"]),
                      sites_for_map(flags, month, tables["stations"])))
     show_map(charts.network_animation(nets, tables["stations"], metric),
              "film")
@@ -379,13 +483,14 @@ def month_film(tables, metric, temporary, flags):
                     config={"displayModeBar": False, "staticPlot": True})
     st.caption(
         f"„Abspielen“ zeigt die Monate nacheinander, am Regler lässt sich ein "
-        f"Monat direkt wählen. Gezeigt werden alle Tage und Uhrzeiten des "
-        f"Monats; die Auswahl „Tage“ und „Uhrzeit“ gilt hier nicht. Grau: "
+        f"Monat direkt wählen. Gezeigt: {span(tables['days'])}, "
+        f"{GROUPS[group]}, {BANDS[band]}. Grau: "
         f"unter {MIN_TRIPS} Fahrten in diesem Monat. {charts.SITE} und "
         f"gelb-schwarzer Rand = **hier könnte eine Baustelle sein**: In diesem Monat kamen mindestens "
         f"{de(SITE_JUMP, 0)} Minuten mehr dazu als in einem üblichen Monat "
         f"des Abschnitts, oder es fuhr nicht einmal ein Viertel der üblichen "
-        f"Züge. Ob es wirklich eine Baustelle war, steht nicht in den Daten.")
+        f"Züge. Die Zeichen gelten immer für den ganzen Monat mit allen "
+        f"Tagen und Uhrzeiten. Ob es wirklich eine Baustelle war, steht nicht in den Daten.")
 
 
 def readable_names(points, first, last):
@@ -403,15 +508,17 @@ def readable_names(points, first, last):
     return points["st"].map(labels)
 
 
-def way_film(tables, way, metric, flags):
+def way_film(tables, way, metric, flags, group, band):
     """Connection mode, month by month: only the sections of the chosen
     way, zoomed in, with play button and construction signs."""
     runs = way["steps"][way["steps"]["kind"] == "run"][["von", "nach"]]
     mine = flags.merge(runs, on=["von", "nach"])
+    months = tables["report"]["months"]
+    monthly = film_months(*tables["days"], group, band)
     nets = []
-    for month in tables["report"]["months"]:
-        rows = month_rows(tables, month).merge(runs, on=["von", "nach"])
-        nets.append((month_short(month), undirected(rows, tables["stations"]),
+    for month, label in zip(months, month_labels(months, *tables["days"])):
+        rows = month_rows(tables, monthly, month).merge(runs, on=["von", "nach"])
+        nets.append((label, undirected(rows, tables["stations"]),
                      sites_for_map(mine, month, tables["stations"])))
     stops = pd.unique(pd.concat([runs["von"], runs["nach"]]))
     focus = tables["stations"][tables["stations"]["st"].isin(stops)].copy()
@@ -424,16 +531,19 @@ def way_film(tables, way, metric, flags):
     st.caption(
         f"„Abspielen“ zeigt die Monate nacheinander, am Regler lässt sich ein "
         f"Monat direkt wählen. Gezeigt sind die Abschnitte dieses Wegs mit "
-        f"allen Fernzügen, die dort fahren (nicht nur den Zügen dieses Wegs), "
-        f"an allen Tagen und zu jeder Uhrzeit; „Tage“ und „Uhrzeit“ gelten "
-        f"hier nicht. Grau: unter {MIN_TRIPS} Fahrten in dem Monat. "
+        f"allen Fernzügen, die dort fahren (nicht nur den Zügen dieses Wegs): "
+        f"{span(tables['days'])}, {GROUPS[group]}, {BANDS[band]}. Grau: unter {MIN_TRIPS} Fahrten in dem Monat. "
         f"{charts.SITE} und gelb-schwarzer Rand = **hier könnte eine "
         f"Baustelle sein** (Regel wie bei "
-        f"der Netzkarte, Ursache steht nicht in den Daten).")
+        f"der Netzkarte, immer für den ganzen Monat, Ursache steht nicht in den Daten).")
 
 
 def month_trend(flags):
     """Table: the possible construction sites, worst first."""
+    if flags.empty:
+        st.info("In diesem Zeitraum fällt kein Abschnitt als mögliche "
+                "Baustelle auf.")
+        return None
     rows = flags.copy()
     rows["order"] = (rows["kind"] == "late").astype(int)
     rows["size"] = (rows["gain"].fillna(0) - rows["usual_gain"].fillna(0)) \
@@ -458,17 +568,20 @@ def month_trend(flags):
 
 def render():
     """Draw the page."""
-    tables = load_tables()
-    report = tables["report"]
+    year = load_tables()
     st.html(MAP_CSS)
     st.title("Wo entsteht Verspätung im Fernverkehr?")
     st.markdown(
         f"Jede Linie ist ein Abschnitt zwischen zwei Halten. Die Farbe zeigt, "
         f"wie viel Verspätung **dort dazukommt** – nicht, wie viel ein Zug "
-        f"schon mitbringt. Grundlage: alle ICE, IC und EC, {period(report)}. "
-        f"Wählen Sie oben eine Verbindung, um nur diese zu sehen.")
-    origin, goal, group, band, metric, temporary, view = \
-        controls(tables["catalog"])
+        f"schon mitbringt. Grundlage: alle ICE, IC und EC, {period(year['report'])}. "
+        f"Wählen Sie eine Verbindung, um nur diese zu sehen, und einen "
+        f"beliebigen Zeitraum, um etwa Ferien oder einen Sturm zu "
+        f"untersuchen.")
+    origin, goal, group, band, metric, temporary, view, start, end = \
+        controls(year["catalog"], *year["days"])
+    tables = period_tables(start, end)
+    report = tables["report"]
     rows = sections_for(tables["sections"], group, band)
     if not temporary:
         rows = rows[rows["regular"]]
@@ -478,35 +591,39 @@ def render():
     if origin:
         trains, ways, way, route = connection(origin, goal, tables, group,
                                               band, rows)
-    flags = site_flags(tables)
+    # What is unusual for a section can only be told from the whole year.
+    flags = site_flags(year)
+    flags = flags[flags["month"].isin(report["months"])]
     if view == MONTHS and origin:
         if way is None:
             return
-        way_film(tables, way, metric, flags)
+        way_film(tables, way, metric, flags, group, band)
         st.divider()
-        connection_side(trains, ways, way, group, band)
+        connection_side(trains, ways, way, group, band, tables["days"])
         st.divider()
+        way_histogram(tables, way, group, band)
         way_months(tables, way)
         runs = way["steps"][way["steps"]["kind"] == "run"]
         worst = runs.loc[runs["value"].idxmax()]
         st.divider()
-        section_detail(tables, (worst["von"], worst["nach"]), metric, flags)
+        section_detail(tables, (worst["von"], worst["nach"]), metric, flags,
+                       group, band)
         return
     if view == MONTHS:
-        month_film(tables, metric, temporary, flags)
+        month_film(tables, metric, temporary, flags, group, band)
         st.divider()
         default_section = month_trend(flags)
         st.divider()
-        section_detail(tables, default_section, metric, flags)
+        section_detail(tables, default_section, metric, flags, group, band)
         return
     show_map(charts.network_map(net, tables["stations"], metric, route,
-                                faded=route is not None), "year")
+                                faded=route is not None), "total")
     st.plotly_chart(charts.gain_legend(metric if route is None
                                        else "gain"),
                     width="stretch",
                     config={"displayModeBar": False, "staticPlot": True})
     if route is None:
-        st.caption(f"Farbe: {METRICS[metric]}, beide Fahrtrichtungen "
+        st.caption(f"{span(tables['days'])}. Farbe: {METRICS[metric]}, beide Fahrtrichtungen "
                    f"zusammen. Dicke Linien: viel befahren, dünne: über "
                    f"{charts.LONG_SECTION} Minuten ohne Halt. Grau: unter "
                    f"{MIN_TRIPS} Fahrten. Linien sind gerade Verbindungen "
@@ -516,7 +633,8 @@ def render():
         st.divider()
         network_side(rows, metric, report, temporary)
         top = ranking(rows, metric, regular=True)
-        default_section = (top.iloc[0]["von"], top.iloc[0]["nach"])
+        if not top.empty:
+            default_section = (top.iloc[0]["von"], top.iloc[0]["nach"])
     else:
         st.caption(f"Farbe der Verbindung: Minuten, die bei den Zügen "
                    f"dieses Wegs auf dem Abschnitt dazukommen. Blasser und "
@@ -524,12 +642,13 @@ def render():
                    f"Im Hintergrund blass: das ganze Netz.")
         if way is not None:
             st.divider()
-            connection_side(trains, ways, way, group, band)
+            connection_side(trains, ways, way, group, band, tables["days"])
             st.divider()
             waterfall(way)
+            way_histogram(tables, way, group, band)
             way_months(tables, way)
             runs = way["steps"][way["steps"]["kind"] == "run"]
             worst = runs.loc[runs["value"].idxmax()]
             default_section = (worst["von"], worst["nach"])
     st.divider()
-    section_detail(tables, default_section, metric, flags)
+    section_detail(tables, default_section, metric, flags, group, band)

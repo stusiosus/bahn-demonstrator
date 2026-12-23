@@ -1,13 +1,18 @@
 """Data loading and small calculations. No Streamlit layout code here."""
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "processed" / "app"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+import build_data  # noqa: E402  (same calculation for year and period)
+
+DATA_DIR = ROOT / "data" / "processed" / "app"
 MIN_TRIPS = 30
 # A section counts as "regular" when it was served on at least this share
 # of all days. Rarer sections are often detours during construction work.
@@ -29,7 +34,7 @@ MONTHS = {"01": "Januar", "02": "Februar", "03": "März", "04": "April",
 def data_ready():
     """True once ``src/build_data.py`` has written its files."""
     report = DATA_DIR / "report.json"
-    if not report.exists():
+    if not report.exists() or not (DATA_DIR / "trips.parquet").exists():
         return False
     return json.loads(report.read_text("utf-8")).get("kind") == "netz"
 
@@ -42,6 +47,13 @@ def load_tables():
                            "catalog", "profile", "daily")}
     tables["report"] = json.loads((DATA_DIR / "report.json")
                                   .read_text("utf-8"))
+    tables["days"] = (first_day(tables), last_day(tables))
+    _finish(tables)
+    return tables
+
+
+def _finish(tables):
+    """Add minutes per hour and mark the regularly served sections."""
     sec = tables["sections"]
     sec["per_hour"] = sec["gain"] / (sec["plan_min"] / 60)
     days = tables["report"]["n_days"]
@@ -50,7 +62,94 @@ def load_tables():
                         ["von", "nach"]]
     keys = set(zip(regular["von"], regular["nach"]))
     sec["regular"] = [k in keys for k in zip(sec["von"], sec["nach"])]
+
+
+# Period -------------------------------------------------------------------
+
+def first_day(tables):
+    """First day of the data."""
+    return pd.Timestamp(tables["daily"]["day"].min()).date()
+
+
+def last_day(tables):
+    """Last day of the data."""
+    return pd.Timestamp(tables["daily"]["day"].max()).date()
+
+
+def months_between(months, start, end):
+    """The months of the data that the period touches."""
+    return [m for m in months if f"{start:%Y-%m}" <= m <= f"{end:%Y-%m}"]
+
+
+def _open(start, end, group="alle", band="alle"):
+    """Single trips of a period. The precomputed year also holds the few
+    trips that began on the evening before the first day; include them
+    when the whole year is chosen, so that all counts agree."""
+    if (start, end) == load_tables()["days"]:
+        start -= pd.Timedelta(days=1)
+    return build_data.open_period(DATA_DIR, start, end, group, band)
+
+
+@st.cache_data(max_entries=12, show_spinner="Rechne den Zeitraum …")
+def period_tables(start, end):
+    """All tables for the trips that began between two days.
+
+    The whole year is read from the precomputed files. Any other period is
+    calculated from the single trips with the functions that also made
+    those files. Stations and stop lists always come from the whole year.
+    """
+    tables = dict(load_tables())
+    if (start, end) == tables["days"]:
+        return tables
+    months = months_between(tables["report"]["months"], start, end)
+    con = _open(start, end)
+    tables["sections"] = build_data.sections(con)
+    tables["weekly"] = build_data.weekly(con)
+    tables["monthly"] = build_data.monthly(con, months)
+    prof = build_data.profile(con)
+    known = tables["catalog"]["train"].unique()
+    tables["profile"] = prof[prof["train"].isin(known)]
+    days = pd.to_datetime(tables["daily"]["day"]).dt.date
+    tables["report"] = {**tables["report"], "months": months,
+                        "n_days": int(days.between(start, end).sum())}
+    tables["days"] = (start, end)
+    _finish(tables)
     return tables
+
+
+@st.cache_data(max_entries=24, show_spinner="Rechne die Monate …")
+def film_months(start, end, group, band):
+    """Mean gain per section and month for the month film."""
+    months = months_between(load_tables()["report"]["months"], start, end)
+    con = _open(start, end, group, band)
+    return build_data.monthly(con, months)
+
+
+@st.cache_data(max_entries=200)
+def section_gains(von, nach, start, end, group, band):
+    """How many trips gained how many minutes on one section."""
+    con = _open(start, end, group, band)
+    return con.execute("""
+        select gain::int as gain, count(*) as n from seg
+        where von = ? and nach = ? group by 1 order by 1
+    """, [von, nach]).df()
+
+
+@st.cache_data(max_entries=200)
+def way_gains(trains, origin, goal, start, end, group):
+    """How many trips of these trains gained how many minutes between
+    leaving ``origin`` and arriving at ``goal``."""
+    con = _open(start, end)
+    days = {"alle": "", "werktags": "and a.wd <= 5",
+            "wochenende": "and a.wd >= 6"}[group]
+    return con.execute(f"""
+        select (b.arr_d - a.dep_d)::int as gain, count(*) as n
+        from stops a join stops b using (trip)
+        where a.st = ? and b.st = ? and a.k < b.k {days}
+          and a.train in (select unnest(?::varchar[]))
+          and b.arr_d is not null and a.dep_d is not null
+        group by 1 order by 1
+    """, [origin, goal, list(trains)]).df()
 
 
 # Formatting ---------------------------------------------------------------
@@ -94,22 +193,42 @@ SHORT_MONTHS = {"01": "Jan", "02": "Feb", "03": "Mär", "04": "Apr",
                 "09": "Sep", "10": "Okt", "11": "Nov", "12": "Dez"}
 
 
+def month_labels(months, start, end):
+    """Short month names; months that the period only partly covers say
+    which days: 'ab 15.6.26'. Short, so that they fit under the slider."""
+    labels = []
+    for month in months:
+        label = month_short(month)
+        head = start.day > 1 and month == f"{start:%Y-%m}"
+        tail = (month == f"{end:%Y-%m}"
+                and end.day < pd.Period(month).days_in_month)
+        rest = f"{int(month[5:])}.{month[2:4]}"
+        if head and tail:
+            label = f"{start.day}.–{end.day}.{rest}"
+        elif head:
+            label = f"ab {start.day}.{rest}"
+        elif tail:
+            label = f"bis {end.day}.{rest}"
+        labels.append(label)
+    return labels
+
+
 def month_short(month):
     """'2026-03' -> 'Mär 2026'."""
     year, number = month.split("-")
     return f"{SHORT_MONTHS[number]} {year}"
 
 
-def month_rows(tables, month):
-    """Directed sections in one month (all days, whole day).
+def month_rows(tables, monthly, month):
+    """Directed sections in one month, from the output of ``film_months``.
 
     Planned run time and whether a section is served regularly come from
-    the whole year, so that a section keeps its line width and does not
+    the whole chosen period, so that a section keeps its line width and does not
     count as a detour just because it was quiet in one month.
     """
     sec = tables["sections"]
     whole = sec[(sec["grp"] == "alle") & (sec["band"] == "alle")]
-    rows = tables["monthly"]
+    rows = monthly
     rows = rows[rows["month"] == month].merge(
         whole[["von", "nach", "plan_min", "regular", "n_days"]],
         on=["von", "nach"])
@@ -275,6 +394,8 @@ def direct_trains(catalog, profile, origin, goal, group):
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
+    # In a short period a train may not have run, or lack a measured value.
+    frame = frame[(frame["n"] > 0) & frame["added"].notna()]
     return frame.sort_values("ab").reset_index(drop=True)
 
 

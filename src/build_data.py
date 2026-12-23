@@ -18,6 +18,9 @@ Outputs in ``data/processed/app`` (small files, read by the app):
 - ``monthly.parquet``: mean gain per directed section and month
 - ``catalog.parquet``: typical stop list of each train with planned times
 - ``profile.parquet``: per train, stop and day group the mean delays
+- ``runs.parquet``: one row per trip and section, ``trips.parquet``: one row
+  per trip and stop. From these two the app recalculates the tables above
+  for any chosen period, with the same functions (see ``open_period``)
 - ``daily.parquet``: number of recorded stops per day (data gaps)
 - ``report.json``: data counts and worked examples for the method page
 
@@ -436,6 +439,48 @@ def profile(con):
     """).df()
 
 
+# Free choice of period ----------------------------------------------------
+
+def write_trips(con, out):
+    """Save the single trips, sorted so that short periods and single
+    sections are quick to read."""
+    con.sql(f"""
+        copy (select cast(day as date) as day, von, nach, grp, band,
+                     gain::smallint as gain, dep_von::smallint as dep_von,
+                     arr_nach::smallint as arr_nach,
+                     plan_min::smallint as plan_min
+              from seg order by von, nach, day)
+        to '{out / "runs.parquet"}' (format parquet, compression zstd)
+    """)
+    con.sql(f"""
+        copy (select trip, train, st, cast(day as date) as day,
+                     wd::tinyint as wd, k, arr_d::smallint as arr_d,
+                     dep_d::smallint as dep_d, arr_x, dep_x,
+                     ap is not null as has_arr
+              from stops order by train, st, day)
+        to '{out / "trips.parquet"}' (format parquet, compression zstd)
+    """)
+
+
+def open_period(out, start, end, group="alle", band="alle"):
+    """Connection whose ``seg`` and ``stops`` hold only one period.
+
+    ``start`` and ``end`` are dates, both included. ``sections``,
+    ``weekly``, ``monthly`` and ``profile`` work on it exactly as they do
+    on the whole year. ``group`` and ``band`` restrict ``seg`` further.
+    """
+    con = duckdb.connect()
+    days = f"day between date '{start}' and date '{end}'"
+    more = "" if group == "alle" else f" and grp = '{group}'"
+    more += "" if band == "alle" else f" and band = '{band}'"
+    con.sql(f"""create view seg as select * from '{out / "runs.parquet"}'
+                where {days}{more}""")
+    con.sql(f"""create view stops as
+                select *, case when has_arr then true end as ap
+                from '{out / "trips.parquet"}' where {days}""")
+    return con
+
+
 # Main ---------------------------------------------------------------------
 
 def main():
@@ -456,7 +501,8 @@ def main():
     report_file = out / "report.json"
     if report_file.exists() and not args.force:
         old = json.loads(report_file.read_text("utf-8"))
-        if old.get("months") == months and old.get("kind") == "netz":
+        if old.get("months") == months and old.get("kind") == "netz" \
+                and (out / "trips.parquet").exists():
             log.info("Outputs are up to date, nothing to do")
             return
     out.mkdir(parents=True, exist_ok=True)
@@ -494,6 +540,7 @@ def main():
     sec.to_parquet(out / "sections.parquet")
     weekly(con).to_parquet(out / "weekly.parquet")
     monthly(con, months).to_parquet(out / "monthly.parquet")
+    write_trips(con, out)
     cat = catalog(con)
     cat.to_parquet(out / "catalog.parquet")
     prof = profile(con)

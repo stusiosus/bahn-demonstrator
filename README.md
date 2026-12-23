@@ -43,6 +43,9 @@ streamlit run app/streamlit_app.py
   schreibt kleine Tabellen nach `data/processed/app/`: Abschnitte (Zuwachs je
   Abschnitt, Wochentag und Uhrzeit), Wochenverlauf, Bahnhöfe mit Koordinaten,
   Haltefolgen der Züge und ein Bericht mit Zählungen.
+  Dazu kommen zwei Dateien mit den einzelnen Fahrten (zusammen 18 MB). Aus
+  ihnen rechnet die App jeden frei gewählten Zeitraum und das Histogramm,
+  mit denselben Funktionen wie für das ganze Jahr.
 - `app/page_network.py` ist die Karte mit Verbindungsauswahl,
   `app/page_method.py` die Erklärseite, `app/charts.py` alle Grafiken,
   `app/core.py` Laden und kleine Berechnungen.
