@@ -47,6 +47,12 @@ streamlit run app/streamlit_app.py
   `app/page_method.py` die Erklärseite, `app/charts.py` alle Grafiken,
   `app/core.py` Laden und kleine Berechnungen.
 
+## Exposé
+
+Der aktuelle Stand liegt unter [`expose/expose.pdf`](expose/expose.pdf), die
+LaTeX-Quelle dazu in [`expose/expose.tex`](expose/expose.tex) (eine Datei,
+Literatur enthalten; braucht nur das Logo in `expose/Bilder/`).
+
 ## Daten
 
 - Verspätungen: [piebro/deutsche-bahn-data](https://huggingface.co/datasets/piebro/deutsche-bahn-data)

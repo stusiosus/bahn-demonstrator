@@ -1,0 +1,520 @@
+% Exposé als eine einzige Datei (für Overleaf o. Ä.).
+% Benötigt nur noch das Logo unter Bilder/Uni-L.png.
+% Die Literatur steckt unten im filecontents-Block und wird beim
+% Übersetzen als quellen.bib angelegt.
+
+\begin{filecontents*}[overwrite]{quellen.bib}
+% Encoding: UTF-8
+
+@Online{dbpuenktlich,
+  author  = {{Deutsche Bahn AG}},
+  title   = {Punctuality. Interim Report 2026},
+  year    = {2026},
+  url     = {https://zbir.deutschebahn.com/2026/en/interim-group-management-report-unaudited/quality/punctuality/},
+  urldate = {2026-11-25}
+}
+
+@Online{piebro,
+  author  = {{piebro}},
+  title   = {Deutsche Bahn Data},
+  year    = {2026},
+  url     = {https://huggingface.co/datasets/piebro/deutsche-bahn-data},
+  urldate = {2026-11-22}
+}
+
+@Online{zugfinder,
+  author  = {{Zugfinder}},
+  title   = {Verspätungsdaten und Pünktlichkeit von Fernzügen},
+  year    = {2026},
+  url     = {https://www.zugfinder.net/de/start},
+  urldate = {2026-11-30}
+}
+
+@InCollection{sus,
+  author    = {Brooke, John},
+  title     = {{SUS}: A `Quick and Dirty' Usability Scale},
+  booktitle = {Usability Evaluation in Industry},
+  publisher = {Taylor \& Francis},
+  pages     = {189--194},
+  year      = {1996}
+}
+
+@Article{fair,
+  author  = {Wilkinson, Mark D. and others},
+  title   = {The {FAIR} Guiding Principles for scientific data management and stewardship},
+  journal = {Scientific Data},
+  volume  = {3},
+  pages   = {160018},
+  year    = {2016},
+  doi     = {10.1038/sdata.2016.18}
+}
+
+@Book{knaflic,
+  author    = {Knaflic, Cole Nussbaumer},
+  title     = {Storytelling with Data},
+  publisher = {Wiley},
+  address   = {Hoboken},
+  year      = {2015},
+  isbn      = {978-1-119-00225-3}
+}
+
+@Online{dbstations,
+  author  = {{derhuerst}},
+  title   = {db-stations: A list of {DB} stations},
+  year    = {2026},
+  url     = {https://github.com/derhuerst/db-stations},
+  urldate = {2026-12-06}
+}
+\end{filecontents*}
+
+% Exposé auf Basis der Vorlage der Abteilung Datenbanken (teaching_templates).
+% Für ein Exposé von max. 3 Seiten wird statt "scrreprt" mit Deckblatt und
+% Verzeichnissen "scrartcl" mit kompaktem Titelblock verwendet; Seitenstil,
+% Pakete und Zitierweise stammen aus der Vorlage.
+
+% ---- aus _Meta.tex ------------------------------
+% Informationen ------------------------------------------------------------
+% 	Definition von globalen Parametern, die im gesamten Dokument verwendet
+% 	werden können (z.B im Titelblock und in der Fußzeile).
+% --------------------------------------------------------------------------
+\newcommand{\titel}{Wo entsteht Verspätung?}
+\newcommand{\untertitel}{Eine Netzkarte des Verspätungszuwachses im DB-Fernverkehr}
+\newcommand{\art}{Exposé}
+\newcommand{\modul}{Praktikum \enquote{Verarbeitung und Visualisierung von Daten} (FMI-26W08)}
+\newcommand{\ort}{Leipzig}
+\newcommand{\hochschule}{Universität Leipzig}
+\newcommand{\fachgebiet}{ScaDS.AI Dresden/Leipzig}
+\newcommand{\fakultaet}{Fakultät für Mathematik und Informatik}
+\newcommand{\institut}{Institut für Informatik}
+\newcommand{\autor}{Vorname Nachname, Vorname Nachname}
+\newcommand{\matrikelnr}{Matr.-Nr. xxxxxxx, xxxxxxx}
+\newcommand{\erstbetreuer}{Dr. Thomas Burghardt}
+\newcommand{\jahr}{2026}
+\newcommand{\eingereicht}{xx.11.2026}
+
+% Eigene Befehle
+\newcommand{\todo}[1]{\textbf{\textsc{\textcolor{red}{(TODO: #1)}}}}
+
+% Befehle zur semantischen Auszeichnung von Text
+\newcommand{\NeuerBegriff}[1]{\textbf{#1}}
+\newcommand{\Fachbegriff}[1]{\textit{#1}}
+\newcommand{\Datei}[1]{\texttt{#1}}
+
+% Abkürzungen
+\newcommand{\vgl}{Vgl.\ }
+\newcommand{\ua}{\mbox{u.\,a.\ }}
+\newcommand{\zB}{\mbox{z.\,B.\ }}
+% ---- Ende _Meta.tex ----------------------------
+
+\documentclass[
+	11pt,					% Schriftgröße
+	DIV=10,
+	ngerman,				% für Umlaute, Silbentrennung etc.
+	a4paper,				% Papierformat
+	oneside,				% einseitiges Dokument
+	parskip=half,			% Abstand zwischen Absätzen (halbe Zeile)
+	headings=small,			% kompakte Überschriften
+	numbers=withendperiod,	% Punkt nach den Abschnittsnummern
+	bibliography=totoc,
+	captions=tableheading,	% Beschriftung von Tabellen oberhalb ausgeben
+	final
+]{scrartcl}
+
+% ---- aus Packages.tex ------------------------------
+% Anpassung des Seitenlayouts ----------------------------------------------
+% 	siehe Seitenstil.tex
+% --------------------------------------------------------------------------
+\usepackage[
+	automark,			% Kapitelangaben in Kopfzeile automatisch erstellen
+	headsepline,	% Trennlinie unter Kopfzeile
+	ilines				% Trennlinie linksbündig ausrichten
+]{scrlayer-scrpage}
+\usepackage{scrhack} % Disable some warnings
+
+\usepackage{nicefrac}
+
+
+\usepackage{dsfont}
+%\usepackage{color}
+%
+%% Define user colors using the RGB model
+%\definecolor{yellow}{rgb}{0.0,1.0,0.0}
+%\definecolor{rot}{rgb}{1.0,0.0,0.0}
+
+% Anpassung an Landessprache -----------------------------------------------
+% 	Verwendet globale Option german siehe \documentclass
+% --------------------------------------------------------------------------
+\usepackage[ngerman]{babel}
+
+% Umlaute ------------------------------------------------------------------
+% 		Umlaute/Sonderzeichen wie äöüß direkt im Quelltext verwenden (CodePage).
+%		Erlaubt automatische Trennung von Worten mit Umlauten.
+% --------------------------------------------------------------------------
+% Mit XeLaTeX/LuaLaTeX (z.B. Tectonic) fontspec, sonst klassisch mit pdfLaTeX
+\usepackage{iftex}
+\ifPDFTeX
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\else
+\usepackage{fontspec}
+\fi
+%\usepackage{ae} % "schöneres" ä
+\usepackage{textcomp} % Euro-Zeichen etc.
+\usepackage{lmodern} % schööön
+
+% Grafiken -----------------------------------------------------------------
+% 		Einbinden von Grafiken [draft oder final]
+% 		Option [draft] bindet Bilder nicht ein - auch globale Option
+% --------------------------------------------------------------------------
+\usepackage[final]{graphicx}
+\usepackage{wrapfig}
+\graphicspath{{Bilder/}} % Dort liegen die Bilder des Dokuments
+
+% Befehle aus AMSTeX für mathematische Symbole z.B. \boldsymbol \mathbb ----
+\usepackage{amsmath,amsfonts,amsthm}
+
+% Für Index-Ausgabe; \printindex -------------------------------------------
+\usepackage{makeidx}
+
+% Einfache Definition der Zeilenabstände und Seitenränder etc. -------------
+\usepackage{setspace}
+\usepackage{geometry}
+
+% für gedrehte Tabellen
+\usepackage{rotating} 
+
+% Symbolverzeichnis --------------------------------------------------------
+% 	Symbolverzeichnisse bequem erstellen, beruht auf MakeIndex.
+% 		makeindex.exe %Name%.nlo -s nomencl.ist -o %Name%.nls
+% 	erzeugt dann das Verzeichnis. Dieser Befehl kann z.B. im TeXnicCenter
+%		als Postprozessor eingetragen werden, damit er nicht ständig manuell
+%		ausgeführt werden muss.
+%		Die Definitionen sind ausgegliedert in die Datei Abkuerzungen.tex.
+% --------------------------------------------------------------------------
+\usepackage[intoc]{nomencl}
+  \let\abbrev\nomenclature
+  \renewcommand{\nomname}{Abkürzungsverzeichnis}
+  \setlength{\nomlabelwidth}{.25\hsize}
+  \renewcommand{\nomlabel}[1]{#1 \dotfill}
+  \setlength{\nomitemsep}{-\parsep}
+
+
+% Zum Einbinden von Programmcode --------------------------------------------
+\usepackage{listings}
+\usepackage{xcolor} 
+\definecolor{hellgelb}{rgb}{1,1,0.9}
+\definecolor{colKeys}{rgb}{0,0,1}
+\definecolor{colIdentifier}{rgb}{0,0,0}
+\definecolor{colComments}{rgb}{1,0,0}
+\definecolor{colString}{rgb}{0,0.5,0}
+\lstset{%
+    float=hbp,%
+    basicstyle=\texttt\small, %
+    identifierstyle=\color{colIdentifier}, %
+    keywordstyle=\color{colKeys}, %
+    stringstyle=\color{colString}, %
+    commentstyle=\color{colComments}, %
+    columns=flexible, %
+    tabsize=2, %
+    frame=single, %
+    extendedchars=true, %
+    showspaces=false, %
+    showstringspaces=false, %
+    numbers=left, %
+    numberstyle=\tiny, %
+    breaklines=true, %
+    backgroundcolor=\color{hellgelb}, %
+    breakautoindent=true, %
+%    captionpos=b%
+}
+
+% Lange URLs umbrechen etc. -------------------------------------------------
+\usepackage{url}
+
+
+%% Wichtig für korrekte Zitierweise ------------------------------------------
+
+\usepackage[autocite=inline, sorting=none, backend=bibtex, maxbibnames=3]{biblatex}
+\bibliography{quellen} % Name der .bib-Datei
+
+\usepackage{csquotes} % Empfohlen, um Zitierten Text richtig darzustellen
+
+% ermöglicht Zeilenumbrüche in Captions
+\usepackage{caption}
+
+
+% PDF-Optionen --------------------------------------------------------------
+\usepackage[
+bookmarks,
+bookmarksopen=true,
+pdftitle={\titel},
+pdfauthor={\autor},
+pdfcreator={\autor},
+pdfsubject={\titel},
+pdfkeywords={\titel},
+colorlinks=true,
+%linkcolor=red, % einfache interne Verknüpfungen
+%anchorcolor=black,% Ankertext
+%citecolor=blue, % Verweise auf Literaturverzeichniseinträge im Text
+%filecolor=magenta, % Verknüpfungen, die lokale Dateien öffnen
+%menucolor=red, % Acrobat-Menüpunkte
+%urlcolor=cyan, 
+% für die Druckversion können die Farben ausgeschaltet werden:
+linkcolor=black, % einfache interne Verknüpfungen
+anchorcolor=black,% Ankertext
+citecolor=black, % Verweise auf Literaturverzeichniseinträge im Text5
+filecolor=black, % Verknüpfungen, die lokale Dateien öffnen
+menucolor=black, % Acrobat-Menüpunkte
+urlcolor=black, 
+%backref,
+%pagebackref,
+plainpages=false,% zur korrekten Erstellung der Bookmarks
+pdfpagelabels,% zur korrekten Erstellung der Bookmarks
+hypertexnames=false,% zur korrekten Erstellung der Bookmarks
+linktocpage % Seitenzahlen anstatt Text im Inhaltsverzeichnis verlinken
+]{hyperref}
+
+% Zum fortlaufenden Durchnummerieren der Fußnoten ---------------------------
+\usepackage{chngcntr}
+
+
+% für lange Tabellen
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{ragged2e}
+\usepackage{lscape}
+
+
+% Spaltendefinition rechtsbündig mit definierter Breite ---------------------
+\newcolumntype{w}[1]{>{\raggedleft\hspace{0pt}}p{#1}}
+
+% Formatierung von Listen ändern
+\usepackage{paralist}
+% Standardeinstellungen:
+% \setdefaultleftmargin{2.5em}{2.2em}{1.87em}{1.7em}{1em}{1em}
+
+\usepackage{tablefootnote}
+% für Ausblenden der Seitenzahl
+% ---- Ende Packages.tex ----------------------------
+% ---- aus Seitenstil.tex ------------------------------
+% Zeilenabstand ------------------------------------------------------------
+% Für das Exposé (max. 3 Seiten) etwas enger als in der Vorlage (\onehalfspacing)
+\setstretch{1.05}
+% \setstretch{1,5}
+
+% Seitenränder -------------------------------------------------------------
+\geometry{paper=a4paper,left=25mm,right=20mm,top=20mm, bottom=25mm}
+% Notfall maße :)
+%\geometry{paper=a4paper,left=35mm,right=25mm,top=25mm, bottom=25mm}
+
+
+
+% Kopf- und Fußzeilen ------------------------------------------------------
+\pagestyle{scrheadings}
+
+
+% Schriftform der Kopfzeile ------------------------------------------------
+\renewcommand{\headfont}{\normalfont}
+
+% Kopfzeile ----------------------------------------------------------------
+\ihead{\textit{\headmark}}
+\chead{}
+%\ohead{\includegraphics[scale=1]{Bilder/logoKlein.JPG}}
+\ohead{}
+\setlength{\headheight}{8mm} % Höhe der Kopfzeile
+\setheadwidth[0pt]{textwithmarginpar} % Kopfzeile über den Text hinaus verbreitern
+
+% Fußzeile -----------------------------------------------------------------
+% \ifoot{\copyright\ \autor \\ \invnr}
+% \ifoot{\copyright\ \autor \\ \matrikelnr}
+\ifoot{\autor \\ \matrikelnr}
+\cfoot{}
+\ofoot{\pagemark}
+\setlength{\footskip}{12mm}
+\setfootwidth[0pt]{text}
+
+% Überschriften ------------------------------------------------------------
+
+
+% erzeugt ein wenig mehr Platz hinter einem Punkt --------------------------
+\frenchspacing
+
+% Schusterjungen und Hurenkinder vermeiden
+\clubpenalty = 10000
+\widowpenalty = 10000 
+\displaywidowpenalty = 10000
+
+
+% Quellcode-Ausgabe formatieren --------------------------------------------
+%\lstset{numbers=left, numberstyle=\tiny, numbersep=5pt, breaklines=true}
+%\lstset{emph={square}, emphstyle=\color{red}, emph={[2]root,base}, emphstyle={[2]\color{blue}}}
+
+\definecolor{gray}{rgb}{0.9,0.9,0.9}
+
+\lstset{%
+		basicstyle=\small\ttfamily,language={[LaTeX]TeX},
+		numbersep=5mm, 
+		numbers=left,
+		numberstyle=\tiny,
+		breaklines=true,
+		framexleftmargin=8mm, 
+		xleftmargin=8mm,
+		backgroundcolor=\color{gray},
+		captionpos=b
+}%
+
+% Fußnoten fortlaufend durchnummerieren ------------------------------------
+
+% Definitionen
+
+\newtheorem{definition}{Definition}
+% ---- Ende Seitenstil.tex ----------------------------
+\usepackage{tikz}
+
+% Etwas engere Listen, damit das Exposé auf drei Seiten passt
+\setlength{\parskip}{0.3\baselineskip plus 1pt}
+\setlength{\pltopsep}{0.2em}
+\setlength{\plitemsep}{0.1em}
+\RedeclareSectionCommand[beforeskip=1.2ex plus 0.3ex, afterskip=0.6ex]{section}
+\AtBeginBibliography{\footnotesize}
+\setlength{\bibitemsep}{0pt}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+
+\begin{document}
+
+% Titelblock ---------------------------------------------------------------
+\thispagestyle{plain}
+\begin{minipage}[c]{0.78\textwidth}
+	{\Large\bfseries \titel}\\[0.4ex]
+	{\large \untertitel}\\[1.2ex]
+	\small \art\ \textbullet\ FMI-26W08 \enquote{Verarbeitung und Visualisierung von Daten}\\
+	\autor\\
+	Betreuer: \erstbetreuer\ \textbullet\ \ort, \eingereicht
+\end{minipage}\hfill
+\begin{minipage}[c]{0.2\textwidth}
+	\raggedleft\includegraphics[width=\linewidth]{Bilder/Uni-L.png}
+\end{minipage}
+\vspace{0.6ex}
+\hrule
+\vspace{0.4ex}
+
+% ---- aus Inhalt/Expose.tex ------------------------------
+\section{Ausgangslage und Problemstellung}
+\label{sec:Ausgangslage}
+
+Im ersten Halbjahr 2026 kamen nur 58,7\,\% der Fernzüge pünktlich an \autocite{dbpuenktlich}. Diese Zahl sagt, \emph{wie viele} Züge zu spät sind, aber nicht, \emph{wo} im Netz die Verspätung entsteht. Zugfinder \autocite{zugfinder} zeigt, wie pünktlich einzelne Züge waren; eine freie Übersicht, auf welchen Abschnitten und wann sich Verspätung häuft, fehlt. Eine Karte der Verspätung selbst hilft wenig: Ein Zug, der Frankfurt 16 Minuten zu spät verlässt, kommt auch in Mannheim zu spät an, selbst wenn dazwischen nichts passiert. Wir fragen deshalb, wie viel Verspätung auf einem Abschnitt \emph{dazukommt}.
+
+\section{Zielsetzung, Zielgruppe und Nutzungsszenario}
+\label{sec:Ziel}
+
+Der Demonstrator hat eine Kernfunktion: eine Deutschlandkarte des Fernverkehrsnetzes, auf der jeder Abschnitt zwischen zwei aufeinanderfolgenden Halten danach eingefärbt ist, wie viel Verspätung dort im Schnitt dazukommt oder aufgeholt wird. Ein Regler mit Abspielknopf führt die Karte Monat für Monat durch ein Jahr; auffällige Monate markiert ein Baustellenzeichen. Wählt man Start und Ziel, zeigt die Karte nur die Züge, die beide ohne Umstieg verbinden, zusammengefasst nach Laufweg, und ein Balkendiagramm zerlegt die Ankunftsverspätung Halt für Halt. Vorhersagen macht der Demonstrator nicht.
+
+\textbf{Zielgruppe} ist die interessierte Öffentlichkeit: Pendler und Vielfahrer, die wissen wollen, wo ihre Strecke Zeit verliert, sowie Fahrgastverbände und Journalisten, die Aussagen über Engpässe prüfen wollen. \textbf{Szenario:} Eine Pendlerin kommt mit dem ICE von Hannover nach Köln oft zu spät. Sie wählt die Verbindung, stellt \enquote{Mo--Fr} und \enquote{Feierabend} ein und sieht, wo die Minuten entstehen, etwa zwischen Hannover und Bielefeld (in der Vorauswertung +7,4~Minuten über 668 Fahrten).
+
+\textbf{Grenzen:} Der Demonstrator zeigt, wo Verspätung sichtbar wird, nicht warum; wartet ein Zug vor einem Bahnhof auf ein freies Gleis, erscheint das als Zuwachs auf dem Abschnitt davor. Umstiege suchen wir nicht, da Regionalzüge fehlen.
+
+\textbf{Erfolgreich} ist das Projekt, wenn (1)~die Rechnung aufgeht: Je Verbindung ergeben Abfahrtsverspätung und Zuwächse die gemessene Ankunftsverspätung auf 0,5 Minuten genau; (2)~die Rangfolge der Abschnitte zwischen den Halbjahren Dezember--Mai und Juni--November eine Rangkorrelation von mindestens 0,7 erreicht und Abschnitte, die nur in einzelnen Monaten auffallen, gekennzeichnet sind; (3)~der Nutzertest (Abschnitt~\ref{sec:Visualisierung}) sein Ziel erreicht.
+
+\section{Datengrundlage und Datenqualität}
+\label{sec:Daten}
+
+\textbf{Quelle} ist der öffentliche Datensatz \enquote{Deutsche Bahn Data} \autocite{piebro} (CC~BY~4.0), mehrmals täglich gesammelt. Jede Zeile ist ein Halt eines Zuges mit geplanten und tatsächlichen Zeiten, Ausfall, Zugart und Zugnummer. Damit Jahreszeiten enthalten sind, nutzen wir Dezember~2025 bis November~2026 (rund 179~Mio.\ Zeilen; Dezember~2026 ist noch nicht veröffentlicht), davon ICE, IC, EC und ECE: rund 3,1~Mio.\ Halte in 334.701 Fahrten an 723~Bahnhöfen. Unser Auszug ist 65~MB statt 4,3~GB groß, weil Fernzüge nur 1,7\,\% der Zeilen ausmachen (der Rest ist Nahverkehr) und wir 14 von 24~Spalten brauchen; so bleibt unser Stand fest, auch wenn die Quelle alte Monate neu berechnet. Koordinaten enthält die Quelle nicht. Sie kommen über die EVA-Nummer aus db-stations \autocite{dbstations}, einer offenen Bahnhofsliste der DB (DB Open Data), für 722 der 723~Bahnhöfe.
+
+\textbf{Abgleich mit der Bahn.} Die Quelle sammelt aus der Timetables-Schnittstelle der DB (Soll-Fahrplan je Bahnhof und Stunde, Änderungen mit Ist-Zeiten), die ohne Schlüssel über \texttt{iris.\allowbreak noncd.\allowbreak db.de} erreichbar ist. (1)~Unsere eigene Abfrage für Frankfurt (Main) Hbf am 16.12.2026, 8--11~Uhr (210~Halte), war zeichengleich mit dem Rohdaten-Archiv der Quelle. (2)~Alle Halte aus den Änderungsmeldungen der 5.461~Bahnhöfe am Abend des 20.11.2026 fanden sich in der aufbereiteten Monatsdatei wieder; bei schon gefahrenen Fernzug-Halten stimmten 8.728 von 8.818 Zeiten (99\,\%). Abweichungen betreffen vor allem damals noch bevorstehende Halte, für die die Monatsdatei den späteren Stand enthält.
+
+\textbf{Verzerrungen und Mängel:}
+\begin{compactitem}
+	\item Lücken prüfen wir je Tag; auffällig ist nur der 08.04.2026, passend zu 34 fehlenden Stunden laut Quelle. Ausgefallene Halte (4--13\,\% je Monat) gehen nicht in den Zuwachs ein, ihr Anteil wird angezeigt.
+	\item Baustellen sind nicht vermerkt. Umleitungen erscheinen als Abschnitte, die nur an wenigen Tagen befahren werden, etwa Düsseldorf--Hamburg ohne Zwischenhalt an 46~Tagen mit +42,1~Minuten. Abschnitte, die an weniger als der Hälfte der Tage befahren wurden, blenden wir aus; von 3.119 bleiben 773 regelmäßige mit mindestens 30~Fahrten.
+	\item Zu jedem Wert zeigen wir die Zahl der Fahrten; unter 30 erscheint er blass. Eine Störung trifft viele Züge eines Tages, die Fahrten sind nicht unabhängig. Ein Jahr enthält jede Jahreszeit nur einmal: Ein schlechter Januar kann am Winter oder an einer einzelnen Störung liegen.
+\end{compactitem}
+
+\section{Datenschutz und FAIR-Prinzipien}
+\label{sec:FAIR}
+
+Die Daten haben keinen Personenbezug, Eingaben werden nicht gespeichert; die DSGVO ist nicht berührt. Zu den FAIR-Prinzipien \autocite{fair}: Alle Quellen sind frei lizenziert; Code und aufbereitete Daten erscheinen auf GitHub und mit DOI über Zenodo, in offenen Formaten (Parquet, CSV, ISO~8601) mit Schema; Docker Compose startet alles mit einem Befehl.
+
+\section{Methodisches Vorgehen}
+\label{sec:Methoden}
+
+\textbf{1. Fahrten zusammensetzen.} \texttt{train\_line\_ride\_id} kennzeichnet einen Zuglauf (etwa ICE~373 Berlin--Basel) und ist an jedem Tag gleich; erst mit der Startzeit, die in der Halt-ID \texttt{id} steckt, wird daraus eine Fahrt: \texttt{…-2512011217-11} ist der 11.~Halt der Fahrt, die am 01.12.2025 um 12:17 startete. \texttt{train\_\allowbreak line\_\allowbreak station\_\allowbreak num} zählt die Halte durch (1~Berlin Ostbahnhof … 11~Frankfurt, 12~Mannheim). In DuckDB sortieren wir die Halte jeder Fahrt nach dieser Nummer; zwei aufeinanderfolgende bilden einen Abschnitt. Verspätung ist Ist- minus Soll-Zeit (\texttt{arrival\_change\_time} − \texttt{arrival\_planned\_time}, ebenso für die Abfahrt). Werte außerhalb von $-60$ bis 300~Minuten und Fahrzeiten außerhalb von 1 bis 600~Minuten gelten als Datenfehler.
+
+\textbf{2. Zuwachs messen.} Der Zuwachs einer Fahrt auf einem Abschnitt ist die Ankunftsverspätung am zweiten Halt minus die Abfahrtsverspätung am ersten. Beispiel: dieselbe Fahrt, ab Frankfurt +17, an Mannheim +20, also +3~Minuten. Ebenso messen wir, was während eines Halts dazukommt. Je Abschnitt und Richtung berichten wir Mittelwert, Median, den Anteil der Fahrten mit mindestens 5~Minuten Zuwachs und die Zahl der Fahrten.
+
+\textbf{3. Wann und wo.} Alle Werte gibt es für Mo--Fr, Wochenende und vier Zeitfenster der Abfahrt (5--9, 9--16, 16--20, 20--5~Uhr). Laut Vorauswertung bündelt sich Verspätung: 55 der 773 regelmäßigen Abschnitte (7\,\%) tragen die Hälfte aller hinzugekommenen Minuten. Frankfurt--Mannheim fällt dagegen kaum auf (+2,6~Minuten bei 14.199 Fahrten), die Züge fahren in Frankfurt aber schon mit 15,9~Minuten ab.
+
+\textbf{4. Verbindungen.} Züge, die Start und Ziel ohne Umstieg verbinden und deren Halte höchstens 10~km neben dem Laufweg des anderen liegen, bilden einen Weg (Düsseldorf--München: 32~Züge, 4~Wege); je Weg zerlegen wir die Ankunftsverspätung.
+
+\textbf{5. Monate und Baustellen.} Im Netz schwankt der Zuwachs von 1,0~Minuten je Abschnitt im Januar bis 0,3 im April. Je Abschnitt vergleichen wir jeden Monat mit dem üblichen (Median der zwölf). Kommen mindestens 5~Minuten mehr dazu oder fährt auf einem viel befahrenen Abschnitt nicht einmal ein Viertel der Züge, erscheint ein Baustellenzeichen; im Vortest 156~Fälle auf 97~Abschnitten, etwa Köln--Aachen im Juli~2026 (+16,2 statt +3,0~Minuten). Ob gebaut wurde, steht nicht in den Daten.
+
+\textbf{6. Prüfen.} Neben der Bilanz vergleichen wir die Halbjahre: Rangkorrelation 0,82 im Vortest, aber nur 12 der 20 auffälligsten Abschnitte des ersten Halbjahrs sind es auch im zweiten; die Spitze hängt an einzelnen Monaten. \textbf{Werkzeuge:} Python (DuckDB, pandas, Plotly, Streamlit), Docker Compose, Git, PEP~8/257.
+
+\section{Visualisierungs-, Interaktionskonzept und Nutzertest}
+\label{sec:Visualisierung}
+
+Eine Seite \enquote{So rechnen wir} erklärt jeden Schritt an echten Fahrten. \textbf{Eingabe} (Abb.~\ref{fig:skizze}): Von und Nach, Tage, Uhrzeit, Zeitraum (Jahr oder Monat für Monat) und ob die Farbe Minuten je Abschnitt oder je Stunde Fahrt zeigt. \textbf{Ausgabe:} \textsf{A}~die Karte, Blau (aufgeholt) über Gelb zu Rot (dazugekommen), auch bei Rot-Grün-Schwäche lesbar, mit Monatsregler und Baustellenzeichen; \textsf{B}~Antwortsatz und Rangliste; \textsf{C}~die Zerlegung Halt für Halt. Nach \textcite{knaflic} steht die Kernaussage als Satz zuerst.
+
+\begin{figure}[h]
+	\setlength{\abovecaptionskip}{3pt}\setlength{\belowcaptionskip}{0pt}
+	\centering\small
+	\begin{tikzpicture}[x=1mm,y=0.5mm,every node/.style={font=\footnotesize}]
+		\draw[rounded corners=1mm] (0,0) rectangle (150,50);
+		\draw (3,42) rectangle (33,48) node[midway] {Von: Düsseldorf};
+		\draw (36,42) rectangle (64,48) node[midway] {Nach: Leipzig};
+		\draw (67,42) rectangle (89,48) node[midway] {Mo--Fr};
+		\draw (92,42) rectangle (118,48) node[midway] {Feierabend};
+		\draw (121,42) rectangle (147,48) node[midway] {Monat für Monat};
+		% A: Karte
+		\node at (3,37) {\textsf{A}};
+		\draw[gray!60] (7,3) rectangle (60,40);
+		\coordinate (HH) at (33,33.5); \coordinate (H) at (33,28); \coordinate (B) at (52,29);
+		\coordinate (K) at (11,17); \coordinate (D) at (12,21); \coordinate (DO) at (17,23);
+		\coordinate (KS) at (29,20); \coordinate (EF) at (39,17); \coordinate (L) at (48,19);
+		\coordinate (F) at (23,11); \coordinate (M) at (44,6);
+		\draw[line width=0.6pt,orange!60] (HH) -- (H) -- (KS) -- (F);
+		\draw[line width=0.6pt,red!50] (H) -- (B) -- (L);
+		\draw[line width=0.6pt,blue!40] (K) -- (F) -- (M) -- (EF);
+		\draw[line width=0.6pt,yellow!70!orange] (H) -- (DO);
+		\draw[line width=2pt,orange] (D) -- (DO);
+		\draw[line width=2pt,red!80!black] (DO) -- (KS);
+		\draw[line width=2pt,yellow!80!orange] (KS) -- (EF);
+		\draw[line width=2pt,blue!60] (EF) -- (L);
+		\foreach \p in {HH,H,B,K,D,DO,KS,EF,L,F,M} \fill (\p) circle (0.7);
+		\fill (9,36.4) -- (9,39.2) -- (11.4,37.8) -- cycle;
+		\draw[gray!80,line width=0.8pt] (13,37.8) -- (58,37.8); \fill (40,37.8) circle (1.1);
+		\fill[yellow!90!orange,draw=black,line width=0.3pt] (20,20.5) -- (24,20.5) -- (22,24) -- cycle;
+		\node[font=\tiny] at (22,21.5) {!};
+		% B: Antwortsatz und Rangliste
+		\node at (64,37) {\textsf{B}};
+		\node[anchor=west] at (67,37) {\textbf{Ab Düsseldorf +8 Min., an Leipzig +24 Min.}};
+		\node[anchor=west] at (67,32) {Am meisten kommt zwischen Dortmund und Soest dazu.};
+		\foreach \t/\w [count=\i] in {Abschnitt 1/18,Abschnitt 2/14,Abschnitt 3/10} {
+			\node[anchor=west,font=\scriptsize] at (67,25-\i*6) {\t};
+			\fill[red!60] (84,24-\i*6) rectangle (84+\w,26-\i*6);
+		}
+		% C: Zerlegung
+		\node at (112,22) {\textsf{C}};
+		\fill[gray!60] (118,5) rectangle (121.5,11);
+		\fill[orange] (123,11) rectangle (126.5,13);
+		\fill[red!80!black] (128,13) rectangle (131.5,22);
+		\fill[yellow!80!orange] (133,22) rectangle (136.5,24);
+		\fill[blue!60] (138,20) rectangle (141.5,24);
+		\fill[gray!60] (143,5) rectangle (146.5,20);
+		\draw (117,5) -- (147,5);
+		\node[font=\scriptsize] at (119.75,2) {ab}; \node[font=\scriptsize] at (144.75,2) {an};
+	\end{tikzpicture}
+	\caption{Skizze der Oberfläche; Werte gerundet und schematisch.}
+	\label{fig:skizze}
+\end{figure}
+
+\textbf{Nutzertest:} Fünf bis acht Personen aus der Zielgruppe lösen laut denkend vier Aufgaben: (1)~\enquote{Auf welchem Abschnitt zwischen Hannover und Köln kommt am meisten Verspätung dazu?}, (2)~\enquote{Ist es dort im Feierabend schlimmer als morgens?}, (3)~\enquote{Warum fällt Frankfurt--Mannheim kaum auf, obwohl die Züge dort verspätet sind?}, (4)~\enquote{In welchem Monat lief es zwischen Köln und Aachen schlecht?} Wir messen Lösungsquote und Dauer, danach folgt SUS \autocite{sus}. Ziel: Vier von fünf Personen lösen die Aufgaben 1, 2 und 4, und die Anwendung erreicht mindestens 68 von 100 SUS-Punkten.
+
+\section{Umsetzungsplan und Machbarkeit}
+\label{sec:Plan}
+
+Eine Person verantwortet Daten und Prüfungen, die andere Oberfläche und Nutzertest. Bis Weihnachten entstehen Karte, Filter, Verbindungen, Monatsverlauf und Baustellenhinweis, bis Mitte Januar Prüfungen, Erklärseite und Nutzertest, bis 20.01.2027 Dokumentation und Präsentation. \textbf{Risiken:} Endet die Datenquelle, nutzen wir einen lokal gesicherten Stand.
+% ---- Ende Inhalt/Expose.tex ----------------------------
+
+\printbibliography
+
+\end{document}
